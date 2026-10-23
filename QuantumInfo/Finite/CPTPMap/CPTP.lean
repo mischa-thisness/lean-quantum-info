@@ -407,7 +407,7 @@ theorem IsUnitary_iff_U_conj (Λ : CPTPMap dIn dIn) : IsUnitary Λ ↔ ∃ U, �
 theorem IsUnitary_equiv (σ : dIn ≃ dIn) : IsUnitary (ofEquiv σ) := by
   have h_unitary : ∃ U : Matrix dIn dIn ℂ, U * U.conjTranspose = 1 ∧ U.conjTranspose * U = 1 ∧ ∀ x : dIn, (∀ y : dIn, (U y x = 1) ↔ (y = σ x)) ∧ ∀ y : dIn, (U y x = 0) ↔ (y ≠ σ x) := by
     simp only [Matrix.conjTranspose, RCLike.star_def];
-    refine' ⟨ fun y x => if y = σ x then 1 else 0, ?_, ?_, by simp⟩
+    refine' ⟨ Matrix.of fun y x => if y = σ x then 1 else 0, ?_, ?_, by simp⟩
     · ext y x
       simp [Matrix.mul_apply, Matrix.transpose_apply];
       rw [Finset.sum_eq_single ( σ.symm x )] <;> aesop
@@ -542,7 +542,7 @@ private lemma purify_isometry_condition
     {K : (dOut × dIn) → Matrix dOut dIn ℂ}
     (hTP : ∑ k, (K k).conjTranspose * (K k) = 1) :
     let V : Matrix (dIn × dOut × dOut) dIn ℂ :=
-      fun ⟨a, b, d⟩ a' => (K (b, a)) d a'
+      Matrix.of fun ⟨a, b, d⟩ a' => (K (b, a)) d a'
     V.conjTranspose * V = 1 := by
   rw [← hTP]
   ext1 i j
@@ -693,7 +693,7 @@ theorem exists_purify (Λ : CPTPMap dIn dOut) :
   have hTP_kraus : ∑ k, (K k).conjTranspose * (K k) = 1 :=
     kraus_sum_eq_one_of_TP (hK ▸ Λ.TP)
   let V : Matrix (dIn × dOut × dOut) dIn ℂ :=
-    fun ⟨a, b, d⟩ a' => (K (b, a)) d a'
+    Matrix.of fun ⟨a, b, d⟩ a' => (K (b, a)) d a'
   have hV : V.conjTranspose * V = 1 :=
     purify_isometry_condition hTP_kraus
   let emb : dIn ↪ (dIn × dOut × dOut) :=
@@ -707,8 +707,16 @@ theorem exists_purify (Λ : CPTPMap dIn dOut) :
   change Λ.map = _ at hK
   rw [hK, purify_of_kraus_entry, purify_rhs_entry]
   rw [Fintype.sum_prod_type, Finset.sum_comm]
-  simp only [Function.Embedding.coeFn_mk, emb, V] at hU
-  simp_rw [hU]
+  simp only [Function.Embedding.coeFn_mk, emb, V, Matrix.of_apply] at hU
+  change (∑ a : dIn, ∑ b : dOut, ∑ α₁ : dIn, ∑ α₂ : dIn,
+    (K (b, a)) d₁ α₁ * X α₁ α₂ * starRingEnd ℂ ((K (b, a)) d₂ α₂)) =
+    ∑ a : dIn, ∑ b : dOut, ∑ α₁ : dIn, ∑ α₂ : dIn,
+      U.val (a, b, d₁) (α₁, default, default) * X α₁ α₂ *
+        starRingEnd ℂ (U.val (a, b, d₂) (α₂, default, default))
+  refine Finset.sum_congr rfl fun a _ => Finset.sum_congr rfl fun b _ =>
+    Finset.sum_congr rfl fun α₁ _ => Finset.sum_congr rfl fun α₂ _ => ?_
+  exact congrArg₂ (fun u v : ℂ => u * X α₁ α₂ * starRingEnd ℂ v)
+    (hU (a, b, d₁) α₁).symm (hU (a, b, d₂) α₂).symm
 
 /-- Every channel can be written as a unitary channel on a larger system. In general, if
  the original channel was A→B, we may need to go as big as dilating the output system (the
