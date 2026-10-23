@@ -68,7 +68,6 @@ def measurementMap (Λ : POVM X d) : CPTPMap d (d × X) where
         by simp [Matrix.smul_kronecker]⟩
       set M₃ := LinearMap.comp M₂ M₁ with hM₃
       simp only [M₁, M₂, LinearMap.comp, kronecker, LinearMap.coe_mk, AddHom.coe_mk] at hM₃
-      unfold Function.comp at hM₃
       rw [← hM₃]
       apply MatrixMap.IsCompletelyPositive.comp
       · dsimp [M₁]
@@ -105,11 +104,12 @@ theorem measurementMap_apply_hermitianMat (Λ : POVM X d) (m : HermitianMat d �
   Λ.measurementMap.toHPMap m = ∑ x : X,
     --TODO: Something like `HermitianMat.single` to make this better
     ((m.conj ((Λ.mats x)^(1/2:ℝ)).mat : HermitianMat d ℂ) ⊗ₖ HermitianMat.diagonal ℂ (fun y ↦ ite (x = y) 1 0)) := by
-  ext1
-  convert Λ.measurementMap_apply_matrix m.mat
-  simp only [conj_apply, conjTranspose_mat, HermitianMat.mat_finset_sum,
-    kronecker_mat, mat_mk]
-  congr!
+  apply HermitianMat.ext
+  change Λ.measurementMap.map m.mat = _
+  rw [measurementMap_apply_matrix, HermitianMat.mat_finset_sum]
+  refine Finset.sum_congr rfl fun x _ => ?_
+  rw [kronecker_mat, conj_apply_mat, conjTranspose_mat]
+  congr 1
   ext i j
   simp only [HermitianMat.diagonal, mat_mk, diagonal_apply, single, of_apply]
   split_ifs <;> (try grind) <;> norm_num
