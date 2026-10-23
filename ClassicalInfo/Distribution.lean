@@ -162,13 +162,13 @@ def congr (σ : α ≃ β) : ProbDistribution α ≃ ProbDistribution β := by
   case left_inv =>
     intro d
     ext i
-    unfold relabel
-    simp only [← fun_eq_val, Equiv.symm_apply_apply, Subtype.coe_eta]
+    change ((d (σ.symm (σ i)) : Prob) : ℝ) = (d i : ℝ)
+    rw [Equiv.symm_apply_apply]
   case right_inv =>
     intro d
     ext i
-    unfold relabel
-    simp only [← fun_eq_val, Equiv.apply_symm_apply, Subtype.coe_eta]
+    change ((d (σ (σ.symm i)) : Prob) : ℝ) = (d i : ℝ)
+    rw [Equiv.apply_symm_apply]
 
 @[simp]
 theorem congr_apply (σ : α ≃ β) (d : ProbDistribution α) (j : β): (congr σ d) j = d (σ.symm j) := by
@@ -239,6 +239,11 @@ def expect_val (X : RandVar α T) : T := by
     exact Set.mem_range.mp (inst.convex.sum_mem h₀ h₁ hz)
   exact (inst.mkT ht).1
 
+@[simp]
+theorem to_U_expect_val (X : RandVar α T) :
+    inst.to_U (expect_val X) = ∑ i, (X.distr i : ℝ) • inst.to_U (X.var i) :=
+  (inst.mkT _).property
+
 /-- The expectation value of a random variable over `α = Fin 2` is the same as `Mixable.mix`
 with probabiliy weight `X.distr 0` -/
 theorem expect_val_eq_mixable_mix (d : ProbDistribution (Fin 2)) (x₁ x₂ : T) : expect_val ⟨![x₁, x₂], d⟩ = Mixable.mix (d 0) x₁ x₂ := by
@@ -257,7 +262,7 @@ theorem expect_val_eq_mixable_mix (d : ProbDistribution (Fin 2)) (x₁ x₂ : T)
 /-- The expectation value of a random variable with constant probability distribution `constant x` is its value at `x` -/
 theorem expect_val_constant (x : α) (f : α → T) : expect_val ⟨f, (constant x)⟩ = f x := by
   apply Mixable.to_U_inj
-  simp only [expect_val, constant, DFunLike.coe, Mixable.to_U_of_mkT, apply_ite, Prob.coe_one,
+  simp only [to_U_expect_val, constant, funlike_apply, apply_ite, Prob.coe_one,
     Prob.coe_zero, ite_smul, one_smul, zero_smul, Finset.sum_ite_eq, Finset.mem_univ, ↓reduceIte]
 
 /-- The expectation value of a nonnegative real random variable is also nonnegative -/
@@ -294,7 +299,7 @@ def map_congr_eq_congr_map {S : Type _} [Mixable U S] (f : T → S) (σ : α ≃
 @[simp]
 theorem expect_val_congr_eq_expect_val (σ : α ≃ β) (X : RandVar α T) : expect_val (congrRandVar σ X) = expect_val X := by
   apply Mixable.to_U_inj
-  simp only [expect_val, congrRandVar, Equiv.coe_fn_mk, Function.comp_apply, Mixable.to_U_of_mkT,
+  simp only [to_U_expect_val, congrRandVar, Equiv.coe_fn_mk, Function.comp_apply,
     congr_apply]
   rw [Equiv.sum_comp σ.symm (fun i : α ↦ (X.distr i : ℝ) • Mixable.to_U (X.var i))]
 

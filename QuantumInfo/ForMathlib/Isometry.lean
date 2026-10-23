@@ -294,11 +294,7 @@ theorem Matrix.cfc_reindex (f : ℝ → ℝ) (e : d ≃ d₂) :
 
 theorem Matrix.commute_euclideanLin (hAB : Commute A B) :
     Commute A.toEuclideanLin B.toEuclideanLin := by
-  rw [commute_iff_eq] at hAB ⊢
-  ext v i
-  convert congr(($hAB).mulVec (WithLp.ofLp v) i) using 0
-  simp only [Module.End.mul_apply, ← Matrix.mulVec_mulVec];
-  simp only [← Matrix.ofLp_toEuclideanLin_apply]
+  exact hAB.map (Matrix.toLpLinAlgEquiv 2)
 
 section commute_module
 open Module.End
@@ -474,8 +470,8 @@ theorem LinearMap.apply_B_sharedEigenbasis {A B : EuclideanSpace 𝕜 d →ₗ[�
 noncomputable def Matrix.sharedEigenbasis
   (hA : A.IsHermitian) (hB : B.IsHermitian) (hAB : Commute A B) :
     OrthonormalBasis d 𝕜 (EuclideanSpace 𝕜 d) :=
-  LinearMap.sharedEigenbasis (isHermitian_iff_isSymmetric.mp hA)
-    (isHermitian_iff_isSymmetric.mp hB) (commute_euclideanLin hAB)
+  LinearMap.sharedEigenbasis (isSymmetric_toEuclideanLin_iff.mpr hA)
+    (isSymmetric_toEuclideanLin_iff.mpr hB) (commute_euclideanLin hAB)
 
 noncomputable def Matrix.sharedEigenvectorUnitary (hA : A.IsHermitian) (hB : B.IsHermitian)
     (hAB : Commute A B) : Matrix.unitaryGroup d 𝕜 :=
@@ -494,21 +490,21 @@ theorem sharedEigenvectorUnitary_mulVec (j : d) : (sharedEigenvectorUnitary hA h
 
 noncomputable def sharedEigenvalueA (j : d) : ℝ :=
   LinearMap.sharedEigenvaluesA
-    (isHermitian_iff_isSymmetric.mp hA)
-    (isHermitian_iff_isSymmetric.mp hB)
+    (isSymmetric_toEuclideanLin_iff.mpr hA)
+    (isSymmetric_toEuclideanLin_iff.mpr hB)
     (commute_euclideanLin hAB) j
 
 noncomputable def sharedEigenvalueB (j : d) : ℝ :=
   LinearMap.sharedEigenvaluesB
-    (isHermitian_iff_isSymmetric.mp hA)
-    (isHermitian_iff_isSymmetric.mp hB)
+    (isSymmetric_toEuclideanLin_iff.mpr hA)
+    (isSymmetric_toEuclideanLin_iff.mpr hB)
     (commute_euclideanLin hAB) j
 
 /-- Analogous to `Matrix.IsHermitian.mulVec_eigenvectorBasis` for the shared basis. -/
 theorem mulVec_sharedEigenbasisA (j : d) :
     A *ᵥ (sharedEigenbasis hA hB hAB j) =
     (sharedEigenvalueA hA hB hAB) j • WithLp.ofLp (sharedEigenbasis hA hB hAB j) := by
-  rw [isHermitian_iff_isSymmetric] at hA hB
+  rw [← isSymmetric_toEuclideanLin_iff] at hA hB
   have h := LinearMap.apply_A_sharedEigenbasis hA hB (Matrix.commute_euclideanLin hAB) j
   simp only [algebraMap_smul] at h
   have := congr_arg WithLp.ofLp h
@@ -518,7 +514,7 @@ theorem mulVec_sharedEigenbasisA (j : d) :
 theorem mulVec_sharedEigenbasisB (j : d) :
     B *ᵥ (sharedEigenbasis hA hB hAB j) =
     (sharedEigenvalueB hA hB hAB) j • WithLp.ofLp (sharedEigenbasis hA hB hAB j) := by
-  rw [isHermitian_iff_isSymmetric] at hA hB
+  rw [← isSymmetric_toEuclideanLin_iff] at hA hB
   have h := LinearMap.apply_B_sharedEigenbasis hA hB (Matrix.commute_euclideanLin hAB) j
   simp only [algebraMap_smul] at h
   have := congr_arg WithLp.ofLp h
@@ -554,8 +550,8 @@ theorem star_shared_mul_B_mul_IsDiag : IsDiag
   apply Matrix.toEuclideanLin.injective
   apply (EuclideanSpace.basisFun d 𝕜).toBasis.ext
   intro i
-  simp only [toEuclideanLin_apply, OrthonormalBasis.coe_toBasis, EuclideanSpace.basisFun_apply,
-    EuclideanSpace.ofLp_single, ← mulVec_mulVec, sharedEigenvectorUnitary_mulVec, ← mulVec_mulVec,
+  simp only [toLpLin_apply, OrthonormalBasis.coe_toBasis, EuclideanSpace.basisFun_apply,
+    PiLp.ofLp_single, ← mulVec_mulVec, sharedEigenvectorUnitary_mulVec, ← mulVec_mulVec,
     Matrix.diagonal_mulVec_single, mul_one]
   apply PiLp.ext
   intro j
@@ -636,8 +632,8 @@ theorem Matrix.IsDiag.exists_cfc {U : Matrix.unitaryGroup d 𝕜} {M : Matrix d 
   congr; rotate_right
   · exact Matrix.inv_eq_right_inv U.2.1
   · exact Matrix.inv_eq_left_inv U.2.1
-  conv in Nat.cast (e _) =>
-    equals (RCLike.ofReal <| e x) => simp only [map_natCast]
+  rw [show (Matrix.diagonal fun x => ((e x : ℕ) : 𝕜)) =
+      Matrix.diagonal (fun x => (((e x : ℕ) : ℝ) : 𝕜)) by simp]
   rw [Matrix.cfc_diagonal]
   congr
   ext i

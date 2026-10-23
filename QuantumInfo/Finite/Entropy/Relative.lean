@@ -1250,7 +1250,7 @@ lemma ker_le_of_ker_kron_le_left (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSta
           simp_all
           convert h_top using 1;
           erw [ Matrix.toLpLin_apply ]
-          simp_all only [MState.mat_M, EuclideanSpace.ofLp_single, Matrix.mulVec_single,
+          simp_all only [MState.mat_M, PiLp.ofLp_single, Matrix.mulVec_single,
             MulOpposite.op_one, Pi.smul_apply, Matrix.col_apply, one_smul]
         exact σ₂.pos.ne' h_contra;
       · have h_contra : ρ₂.M = 0 := by
@@ -1882,7 +1882,7 @@ private lemma tendsto_inner_cfc_approxLog (ρ x : MState d) (hx : x.M.ker ≤ ρ
       Filter.atTop (nhds ⟪ρ.M, x.M.log⟫) := by
   rw [show x.M.log = x.M.cfc Real.log from rfl, inner_cfc_eq_sum_eigenWeight]
   simp_rw [inner_cfc_eq_sum_eigenWeight]
-  apply tendsto_finset_sum
+  apply tendsto_finsetSum
   intro i _
   have hpsd : x.M.mat.PosSemidef := by
     have h := x.pos.le
@@ -2011,7 +2011,7 @@ private lemma inner_cfc_approxLog_tendsto_bot (ρ x : MState d) (hx : ¬(x.M.ker
     rw [ show approxLog N ( x.M.H.eigenvalues i ) = -↑N from by rw [ show x.M.H.eigenvalues i = 0 from Finset.mem_filter.mp hi |>.2 ] ; exact approxLog_at_zero N ] ;
   convert h_split_sum.atBot_add ( show Filter.Tendsto ( fun N : ℕ => ∑ i ∈ Finset.univ.filter ( fun i => x.M.H.eigenvalues i ≠ 0 ), approxLog N ( x.M.H.eigenvalues i ) * eigenWeight ρ x i ) Filter.atTop ( nhds ( ∑ i ∈ Finset.univ.filter ( fun i => x.M.H.eigenvalues i ≠ 0 ), Real.log ( x.M.H.eigenvalues i ) * eigenWeight ρ x i ) ) from ?_ ) using 2;
   · rw [ inner_cfc_eq_sum_eigenWeight, Finset.sum_filter_add_sum_filter_not ];
-  · apply tendsto_finset_sum
+  · apply tendsto_finsetSum
     intro i hi
     exact Filter.Tendsto.mul ((approxLog_tendsto_at_pos ( show 0 < x.M.H.eigenvalues i from lt_of_le_of_ne (x.eigenvalue_nonneg i) (Ne.symm (by aesop))))) tendsto_const_nhds
 
@@ -2198,7 +2198,7 @@ private lemma inner_log_shift_tendsto {A C : HermitianMat d 𝕜} (hker : A.ker 
     (𝓝[>] 0).Tendsto (fun (ε : ℝ) ↦ ⟪C, (A + ε • 1).log⟫) (𝓝 ⟪C, A.log⟫) := by
   simp only [log_add_eps_eq_cfc A]
   simp only [inner_cfc_eq_sum, HermitianMat.log]
-  refine tendsto_finset_sum _ fun i _ ↦ ?_
+  refine tendsto_finsetSum _ fun i _ ↦ ?_
   by_cases hi : A.H.eigenvalues i = 0
   · simp [eigenproj_coeff_zero_of_ker_le hker hi]
   · have h := log_add_eps_eq_cfc A

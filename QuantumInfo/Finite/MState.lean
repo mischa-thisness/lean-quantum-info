@@ -658,11 +658,11 @@ theorem sInf_spectrum_prod (ρ : MState d) (σ : MState d₂) :
   rcases isEmpty_or_nonempty d₂ with _ | _; · simp
   rw [MState.m, MState.prod, HermitianMat.spectrum_prod, ← MState.m, ← MState.m]
   apply csInf_mul_nonneg
-  · exact IsSelfAdjoint.spectrum_nonempty ρ.M.H
+  · exact ContinuousFunctionalCalculus.spectrum_nonempty ρ.m ρ.M.H
   · rw [MState.m, ρ.M.H.spectrum_real_eq_range_eigenvalues]
     rintro _ ⟨i, rfl⟩
     apply ρ.eigenvalue_nonneg
-  · exact IsSelfAdjoint.spectrum_nonempty σ.M.H
+  · exact ContinuousFunctionalCalculus.spectrum_nonempty σ.m σ.M.H
   · rw [MState.m, σ.M.H.spectrum_real_eq_range_eigenvalues]
     rintro _ ⟨i, rfl⟩
     apply σ.eigenvalue_nonneg
@@ -759,7 +759,7 @@ theorem pure_eq_pure_iff {d : Type*} [Fintype d] [DecidableEq d] (ψ φ : Ket d)
     simp_all
     -- Since $\overline{z} \cdot \overline{\varphi_k} \neq 0$, we can divide both sides of the equation by $\overline{z} \cdot \overline{\varphi_k}$.
     have h_div : ψ.vec i * starRingEnd ℂ z = φ.vec i := by
-      exact mul_left_cancel₀ ( show starRingEnd ℂ ( φ.vec k ) ≠ 0 from by simpa [ Complex.ext_iff ] using hk ) ( by linear_combination' h_eq );
+      exact mul_left_cancel₀ ( show starRingEnd ℂ ( φ.vec k ) ≠ 0 from by simpa [ Complex.ext_iff ] using hk ) (by simpa only [mul_assoc, mul_left_comm, mul_comm] using h_eq);
     rw [ ← h_div, mul_left_comm, Complex.mul_conj, Complex.normSq_eq_norm_sq ] ; aesop;
   · cases h
     rename_i h

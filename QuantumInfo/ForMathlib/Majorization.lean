@@ -134,7 +134,7 @@ open scoped AllOrdered
 /-- The `k`-th compound (exterior-power) matrix of `M`. -/
 noncomputable def compoundMatrix (M : Matrix d d ℂ) (k : ℕ) :
     Matrix {S : Finset d // S.card = k} {S : Finset d // S.card = k} ℂ :=
-  fun S T =>
+  Matrix.of fun S T =>
     @Matrix.det (Fin k) _ _ ℂ _
       (M.submatrix (fun i => S.1.orderEmbOfFin S.2 i) (fun j => T.1.orderEmbOfFin T.2 j))
 
@@ -237,10 +237,11 @@ lemma compoundMatrix_mul (M N : Matrix d d ℂ) (k : ℕ) :
 /-- `compoundMatrix` commutes with `conjTranspose`. -/
 lemma compoundMatrix_conjTranspose (M : Matrix d d ℂ) (k : ℕ) :
     compoundMatrix M.conjTranspose k = (compoundMatrix M k).conjTranspose := by
-  ext1
-  unfold compoundMatrix
-  rw [Matrix.conjTranspose_apply, ← Matrix.det_conjTranspose]
-  simp
+  ext S T
+  change (M.conjTranspose.submatrix (S.1.orderEmbOfFin S.2) (T.1.orderEmbOfFin T.2)).det =
+    star ((M.submatrix (T.1.orderEmbOfFin T.2) (S.1.orderEmbOfFin S.2)).det)
+  rw [← Matrix.det_conjTranspose]
+  rfl
 
 /--
 The compound matrix of a diagonal matrix is diagonal, with entries being
@@ -258,9 +259,10 @@ lemma compoundMatrix_diagonal (f : d → ℂ) (k : ℕ) :
       contrapose! h
       exact Subtype.ext (Finset.eq_of_subset_of_card_le h (by simp [S.2, T.2]))
     obtain ⟨j, hj⟩ : ∃ j : Fin k, (S.val.orderEmbOfFin S.2) j = i := by
-      have h_row_zero : Finset.image (fun j : Fin k => S.val.orderEmbOfFin S.2 j) Finset.univ = S.val := by
-        refine' Finset.eq_of_subset_of_card_le (Finset.image_subset_iff.mpr fun j _ => Finset.orderEmbOfFin_mem _ _ _) _
-        simp [Finset.card_image_of_injective, Function.Injective, *]
+      have h_row_zero : Finset.image (fun j : Fin k => S.val.orderEmbOfFin S.2 j) Finset.univ = S.val :=
+        by
+          apply Finset.coe_injective
+          simp only [Finset.coe_image, Finset.coe_univ, Set.image_univ, Finset.range_orderEmbOfFin]
       exact Exists.elim (Finset.mem_image.mp (h_row_zero.symm ▸ hiS)) fun j hj => ⟨j, hj.2⟩
     -- Since the row corresponding to $i$ in the submatrix is all zeros, the determinant of this submatrix is zero.
     have h_det_zero : Matrix.det (Matrix.of (fun i j => if (S.val.orderEmbOfFin S.2 i) = (T.val.orderEmbOfFin T.2 j) then f (T.val.orderEmbOfFin T.2 j) else 0) : Matrix (Fin k) (Fin k) ℂ) = 0 := by
@@ -347,7 +349,7 @@ lemma prod_le_prod_sorted {n : ℕ} {f : Fin n → ℝ}
         ← Finset.prod_image (f := f) (fun a _ b _ h => hg'_inj (by simpa using h))]
     exact Finset.prod_congr hg'_eq (fun _ _ => rfl)
   rw [h_prod_eq]
-  apply Finset.prod_le_prod (fun i _ => hf_nn _) (fun i _ => ?_)
+  apply Finset.prod_le_prod₀ (fun i _ => hf_nn _) (fun i _ => ?_)
   apply hf
   -- Need: i.val ≤ (g' i).val for strictly monotone g'
   -- By induction: g'(0) ≥ 0, and g'(j+1) > g'(j) ≥ j implies g'(j+1) ≥ j+1
@@ -513,7 +515,7 @@ lemma exists_sorting_equiv (M : Matrix d d ℂ) :
         exact Fin.ext (by simp [ha])
       · intro i
         specialize hσ ⟨i, by simp⟩
-        simp_all
+        simpa [Equiv.ofBijective] using! hσ
     exact ⟨Equiv.trans h_perm.choose (Fintype.equivFin d |> Equiv.symm), fun i => h_perm.choose_spec i ▸ rfl⟩
   exact ⟨h_bij.choose, fun i => by simpa only [Equiv.symm_apply_eq] using h_bij.choose_spec i⟩
 
@@ -598,13 +600,13 @@ lemma exists_subset_prod_eq_sorted_prod (M : Matrix d d ℂ) (k : ℕ)
       generalize_proofs at *; (
       exact ⟨Equiv.ofBijective (fun i => ⟨σ ⟨i, by simp⟩, by solve_by_elim⟩) ⟨fun i j hij => by simpa [Fin.ext_iff] using σ.injective (Fin.ext <| by simpa [Fin.ext_iff] using hij), fun i => by
         obtain ⟨a, ha⟩ := σ.surjective ⟨i, by simp⟩
-        exact ⟨⟨a, by simpa using a.2⟩, Fin.ext <| by simpa [Fin.ext_iff] using congr_arg Fin.val ha⟩⟩, fun i => by simpa [Fin.ext_iff] using congr_arg (fun l => l[i]!) hσ⟩)
+        exact ⟨⟨a, by simpa using a.2⟩, Fin.ext <| by simpa [Fin.ext_iff] using congr_arg Fin.val ha⟩⟩, fun i => by simpa [Fin.ext_iff, Equiv.ofBijective] using! congr_arg (fun l => l[i]!) hσ⟩)
     obtain ⟨σ, hσ⟩ := h_perm
     use Equiv.ofBijective (fun i => (Fintype.equivFin d).symm (σ i)) ⟨fun i j hij => by simpa [Fin.ext_iff] using σ.injective (by simpa [Fin.ext_iff] using hij), fun i => by
       exact ⟨σ.symm (Fintype.equivFin d i), by simp⟩;⟩
     intro i
     replace hσ := congr_arg (fun l => l[i]!) hσ
-    simp_all
+    simpa [Equiv.ofBijective] using! hσ.symm
   refine' h_contra ⟨⟨Finset.image σ (Finset.univ.filter fun i => i.val < k), _⟩, _⟩ <;> simp_all
   rw [Finset.card_image_of_injective _ σ.injective, Finset.card_eq_of_bijective]
   use fun i hi => ⟨i, by linarith⟩
@@ -616,12 +618,8 @@ lemma exists_subset_prod_eq_sorted_prod (M : Matrix d d ℂ) (k : ℕ)
   convert h_prod_eq using 1
   rw [← Finset.prod_image]
   · congr! 1
-    refine' Finset.eq_of_subset_of_card_le (Finset.image_subset_iff.mpr fun i _ => _) _ <;> simp [Finset.card_image_of_injective, Function.Injective]
-    rw [Finset.card_eq_of_bijective]
-    use fun i hi => ⟨i, by linarith⟩
-    · exact fun a ha => ⟨a, Finset.mem_filter.mp ha |>.2, rfl⟩
-    · grind
-    · simp +contextual [Fin.ext_iff]
+    apply Finset.coe_injective
+    simp only [Finset.coe_image, Finset.coe_univ, Set.image_univ, Finset.range_orderEmbOfFin]
   · exact fun x _ y _ hxy => by simpa [Fin.ext_iff] using hxy
 
 lemma prod_singularValuesSorted_eq_compoundSV (M : Matrix d d ℂ) (k : ℕ)
@@ -880,10 +878,10 @@ lemma sum_mul_log_nonneg_of_weak_log_maj {n : ℕ}
     convert h_abel ⟨n, Nat.lt_succ_self _⟩ using 1
     · rw [show (Iic ⟨n, Nat.lt_succ_self _⟩ : Finset (Fin (n + 1))) = Finset.univ from Finset.eq_univ_of_forall fun i => Finset.mem_Iic.mpr (Nat.le_of_lt_succ i.2)]
     · refine' congr rfl (Finset.sum_bij (fun i hi => ⟨i, by omega⟩) _ _ _ _) <;> simp [Fin.add_def, Nat.mod_eq_of_lt]
-      · intro a _ b _ hab; exact Fin.ext (by simpa [Fin.ext_iff] using hab)
+      · intro a b hab; exact Fin.ext hab
       · intro b hb
         have hbn : (b : ℕ) < n := by simpa using! hb
-        exact ⟨⟨b, by omega⟩, Finset.mem_univ _, by ext; simp⟩
+        exact ⟨⟨b, by omega⟩, by ext; simp⟩
   -- Since $D_k \geq 0$ for all $k$, we have $x_{n-1} D_{n-1} \geq 0$ and $(x_i - x_{i+1}) D_i \geq 0$ for all $i$.
   have h_nonneg : ∀ k : Fin n, 0 ≤ D k := by
     intro k

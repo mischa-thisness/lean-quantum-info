@@ -120,10 +120,10 @@ theorem toReal_mul (x y : Prob) : (x * y : Prob) = (x : ℝ) * (y : ℝ) := by
 
 /-- Coercion `Prob → ℝ≥0`. -/
 @[coe] def toNNReal : Prob → ℝ≥0 :=
-  fun p ↦ ⟨p.val, zero_le_coe⟩
+  fun p ↦ NNReal.mk p.val zero_le_coe
 
 @[simp]
-theorem toNNReal_mk : toNNReal { val := x, property := hx} = { val := x, property := hx.1 } :=
+theorem toNNReal_mk : toNNReal { val := x, property := hx} = NNReal.mk x hx.1 :=
   rfl
 
 instance : Coe Prob ℝ≥0 := ⟨toNNReal⟩
@@ -132,9 +132,11 @@ instance canLiftNN : CanLift ℝ≥0 Prob toNNReal fun r => r ≤ 1 :=
   ⟨fun x hx ↦ ⟨⟨x, ⟨x.2, hx⟩⟩, rfl⟩⟩
 
 protected theorem eq_iff_nnreal (n m : Prob) : (n : ℝ≥0) = (m : ℝ≥0) ↔ n = m := by
-  obtain ⟨n,hn⟩ := n
-  obtain ⟨m,hn⟩ := m
-  simp only [toNNReal_mk, Subtype.mk.injEq, NNReal]
+  constructor
+  · intro h
+    exact Prob.ext (congrArg NNReal.toReal h)
+  · intro h
+    exact congrArg Prob.toNNReal h
 
 @[simp, norm_cast]
 theorem toNNReal_zero : (0 : Prob) = (0 : ℝ≥0) :=
@@ -199,8 +201,8 @@ theorem sub_zero (p : Prob) : p - 0 = p := by
 
 @[fun_prop]
 theorem toNNReal_Continuous : Continuous Prob.toNNReal := by
-  unfold Prob.toNNReal
-  fun_prop
+  exact (continuous_subtype_val.subtype_mk fun p => p.property.1 :
+    Continuous fun p : Prob => (⟨p.val, p.property.1⟩ : {r : ℝ // 0 ≤ r}))
 
 @[simp]
 theorem mul_eq_one_iff (p q : Prob) : p * q = 1 ↔ p = 1 ∧ q = 1 := by
@@ -243,7 +245,7 @@ variable {T U : Type*} [AddCommMonoid U] [Module ℝ U]
 
 @[reducible]
 def mix_ab [inst : Mixable U T] {a b : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b) (hab : a + b = 1) (x₁ x₂ : T) : T :=
-  inst.mkT <| inst.convex
+  inst.mkT <| Set.mem_range.mp <| inst.convex
     (x := to_U x₁) (exists_apply_eq_apply _ _)
     (y := to_U x₂) (exists_apply_eq_apply _ _)
     ha hb hab
@@ -264,7 +266,9 @@ notation p "[" x₁:80 "↔" x₂ ":" M "]" => mix (inst := M) p x₁ x₂
 @[simp]
 theorem mix_zero [inst : Mixable U T] (x₁ x₂ : T) : (0 : Prob) [ x₁ ↔ x₂ : inst] = x₂ := by
   apply inst.to_U_inj
-  simp [mix, mix_ab]
+  change inst.to_U (inst.mkT _).val = inst.to_U x₂
+  rw [to_U_of_mkT]
+  simp
 
 /--When T is the whole space, and T is a suitable vector space over ℝ, we get a Mixable instance.-/
 instance instUniv [AddCommMonoid T] [Module ℝ T] : Mixable T T where
@@ -303,7 +307,7 @@ instance instPi : Mixable ((i:D) → U i) ((i:D) → T i) where
     intro f₁ f₂ a b ha hb hab
     use fun d ↦ (inst d).mix_ab ha hb hab (f₁ d) (f₂ d)
     funext d
-    simp only [to_U_of_mkT, Pi.add_apply, Pi.smul_apply]
+    simpa only [mix_ab, Pi.add_apply, Pi.smul_apply] using ((inst d).mkT _).property
 
 @[simp]
 theorem val_mkT_instPi (D : Type*) [inst : Mixable U T] {u : D → U} (h : ∃ t, to_U t = u) : (instPi.mkT h).val =
@@ -341,7 +345,7 @@ def instSubtype {T : Type*} {P : T → Prop} (inst : Mixable U T)
     convert h ha hb hab hx hy
     apply inst.to_U_inj
     convert hz
-    simp only [to_U_of_mkT]
+    exact (inst.mkT _).property
 
 end Mixable
 
@@ -379,8 +383,8 @@ open ENNReal
 does). This makes it `Antitone`.
 -/
 noncomputable def negLog : Prob → ENNReal :=
-  fun p ↦ if p = 0 then ∞ else .ofNNReal ⟨-Real.log p,
-    Left.nonneg_neg_iff.mpr (Real.log_nonpos p.2.1 p.2.2)⟩
+  fun p ↦ if p = 0 then ∞ else .ofNNReal (NNReal.mk (-Real.log p)
+    (Left.nonneg_neg_iff.mpr (Real.log_nonpos p.2.1 p.2.2)))
 
 --Note that this is an em-dash `—` and not a minus `-`, to make the notation work.
 scoped notation "—log " => negLog
@@ -418,8 +422,8 @@ theorem negLog_one : —log 1 = 0 := by
 theorem negLog_eq_top_iff {p : Prob} : —log p = ⊤ ↔ p = 0 := by
   simp [negLog]
 
-theorem negLog_pos_ENNReal {p : Prob} (hp : p ≠ 0) : —log p = .ofNNReal ⟨-Real.log p,
-    Left.nonneg_neg_iff.mpr (Real.log_nonpos p.2.1 p.2.2)⟩ := by
+theorem negLog_pos_ENNReal {p : Prob} (hp : p ≠ 0) : —log p = .ofNNReal (NNReal.mk (-Real.log p)
+    (Left.nonneg_neg_iff.mpr (Real.log_nonpos p.2.1 p.2.2))) := by
   simp [negLog, hp]
 
 @[simp]
@@ -452,7 +456,9 @@ theorem le_negLog_of_le_exp {p : Prob} {x : ℝ} (h : p ≤ Real.exp (-x)) : ENN
 
 @[aesop (rule_sets := [finiteness]) safe apply]
 theorem negLog_ne_top {p : Prob} (hp : 0 < p.val) : —log p ≠ ∞ := by
-  simpa [negLog] using! ne_of_gt hp
+  intro h
+  have hp0 : p = 0 := negLog_eq_top_iff.mp h
+  exact (ne_of_gt hp) (congrArg Subtype.val hp0)
 
 theorem negLog_eq_neg_ENNReal_log (p : Prob) : —log p = -ENNReal.log p := by
   rw [negLog]

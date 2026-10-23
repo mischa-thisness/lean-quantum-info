@@ -148,7 +148,6 @@ theorem LowerSemicontinuousOn.max {α : Type*} [TopologicalSpace α] {S : Set α
   -- `convert` no longer silently identifies ℝ's `Preorder` instance with the one
   -- reached via `ConditionallyCompleteLattice`. They are the same instance by
   -- different paths, so the extra congruence goal closes by `rfl`.
-  · rfl
   · rw [ciSup_eq_of_forall_le_of_forall_lt_exists_gt] <;> aesop
   · simp
   · simp [hf, hg]
@@ -218,7 +217,7 @@ theorem ciInf_le_ciInf_of_subset {α β : Type*} [ConditionallyCompleteLattice �
 theorem LowerSemicontinuousOn.dite_top {α β : Type*} [TopologicalSpace α] [Preorder β] [OrderTop β]
   {s : Set α} (p : α → Prop) [DecidablePred p] {f : (a : α) → p a → β}
   (hf : LowerSemicontinuousOn (fun x : Subtype p ↦ f x.val x.prop) {x | x.val ∈ s})
-  (h_relatively_closed : ∃ U : Set α, IsClosed U ∧ s ∩ U = s ∩ setOf p) :
+  (h_relatively_closed : ∃ U : Set α, IsClosed U ∧ s ∩ U = s ∩ Set.ofPred p) :
     LowerSemicontinuousOn (fun x ↦ dite (p x) (f x) (fun _ ↦ ⊤)) s := by
   rcases h_relatively_closed with ⟨u, ⟨hu, hsu⟩⟩
   simp only [Set.ext_iff, Set.mem_inter_iff, Set.mem_setOf_eq, and_congr_right_iff] at hsu
@@ -231,7 +230,7 @@ theorem LowerSemicontinuousOn.dite_top {α β : Type*} [TopologicalSpace α] [Pr
     filter_upwards [hf]
     simp only [Subtype.forall]
     grind [lt_top_of_lt]
-  · filter_upwards [self_mem_nhdsWithin, mem_nhdsWithin_of_mem_nhds (hu.isOpen_compl.mem_nhds (show x ∉ u by grind))]
+  · filter_upwards [self_mem_nhdsWithin, mem_nhdsWithin_of_mem_nhds (hu.isOpen_compl.mem_nhds (show x ∉ u by exact fun hxu => h ((hsu x hx).mp hxu)))]
     intros
     simp_all only [Set.mem_compl_iff, ↓reduceDIte]
 
@@ -257,10 +256,10 @@ theorem UpperSemicontinuousOn.comp_continuousOn {α β γ : Type*}
   LowerSemicontinuousOn.comp_continuousOn (γ := γᵒᵈ) hg hf h
 
 theorem LowerSemicontinuousOn.ite_top {α β : Type*} [TopologicalSpace α] [Preorder β] [OrderTop β]
-  {s : Set α} (p : α → Prop) [DecidablePred p] {f : (a : α) → β} (hf : LowerSemicontinuousOn f (s ∩ setOf p))
-  (h_relatively_closed : ∃ U : Set α, IsClosed U ∧ s ∩ U = s ∩ setOf p) :
+  {s : Set α} (p : α → Prop) [DecidablePred p] {f : (a : α) → β} (hf : LowerSemicontinuousOn f (s ∩ Set.ofPred p))
+  (h_relatively_closed : ∃ U : Set α, IsClosed U ∧ s ∩ U = s ∩ Set.ofPred p) :
     LowerSemicontinuousOn (fun x ↦ ite (p x) (f x) ⊤) s :=
-  dite_top p (hf.comp_continuousOn (by fun_prop) (by intro; simp)) h_relatively_closed
+  dite_top p (hf.comp_continuousOn (by fun_prop) (by intro x hx; exact ⟨hx, x.property⟩)) h_relatively_closed
 
 theorem LeftOrdContinuous.comp_lowerSemicontinuousOn_strong_assumptions {α γ δ : Type*}
   [TopologicalSpace α] [LinearOrder γ] [LinearOrder δ] [TopologicalSpace δ] [OrderTopology δ]
@@ -725,6 +724,7 @@ theorem sion_minimax
   rw [imp_false, not_lt]
   have := hS₁.elim_finite_subfamily_closed (fun (y : T) ↦ { x | x ∈ S ∧ f x y ≤ b}) ?_ ?_
   · rcases this with ⟨u, hu⟩
+    rw [Set.disjoint_iff_inter_eq_empty] at hu
     have hu' : u.Nonempty := by
       grind [Finset.not_nonempty_iff_eq_empty, Set.iInter_univ,
         Set.inter_univ, Set.not_nonempty_empty]
@@ -751,7 +751,8 @@ theorem sion_minimax
     specialize hfc₂ i i.2
     rw [lowerSemicontinuousOn_iff_isClosed_preimage] at hfc₂
     exact hfc₂ b
-  · convert Set.inter_empty _
+  · rw [Set.disjoint_iff_inter_eq_empty]
+    convert Set.inter_empty _
     by_contra hu
     simp? [Set.iInter_eq_empty_iff] says simp only [
       Set.iInter_coe_set, Set.iInter_eq_empty_iff, Set.mem_iInter, Set.mem_setOf_eq,

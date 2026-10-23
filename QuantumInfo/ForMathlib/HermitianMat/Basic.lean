@@ -382,8 +382,15 @@ def conj {m} (B : Matrix m n α) : HermitianMat n α →+ HermitianMat m α wher
     rw [Finset.sum_comm]
     congr! 2
     ring⟩
-  map_add' _ _ := by ext1; simp [Matrix.mul_add, Matrix.add_mul]
-  map_zero' := by simp
+  map_add' x y := by
+    apply HermitianMat.ext
+    change B * (x.mat + y.mat) * B.conjTranspose =
+      B * x.mat * B.conjTranspose + B * y.mat * B.conjTranspose
+    simp [Matrix.mul_add, Matrix.add_mul]
+  map_zero' := by
+    apply HermitianMat.ext
+    change B * 0 * B.conjTranspose = 0
+    simp
 
 theorem conj_apply (B : Matrix m n α) (A : HermitianMat n α) :
     conj B A = ⟨B * A.mat * B.conjTranspose, (conj B A).2⟩ := by
@@ -403,11 +410,13 @@ variable (B : HermitianMat n α)
 
 @[simp]
 theorem conj_zero [DecidableEq n] : A.conj (0 : Matrix m n α) = 0 := by
-  simp [conj_apply]
+  apply HermitianMat.ext
+  simp only [conj_apply_mat, Matrix.zero_mul, Matrix.mul_zero, mat_zero]
 
 @[simp]
 theorem conj_one [DecidableEq n] : A.conj 1 = A := by
-  simp [conj_apply]
+  apply HermitianMat.ext
+  simp only [conj_apply_mat, Matrix.one_mul, Matrix.conjTranspose_one, Matrix.mul_one]
 
 @[simp]
 lemma conj_one_unitary [DecidableEq n] (U : Matrix.unitaryGroup n α) :
@@ -432,7 +441,8 @@ theorem conjLinear_apply (B : Matrix m n α) : conjLinear R B A = conj B A  := b
 
 @[fun_prop]
 lemma continuous_conj (ρ : HermitianMat n 𝕜) : Continuous (ρ.conj (m := m) ·) := by
-  simp only [HermitianMat.conj, AddMonoidHom.coe_mk, ZeroHom.coe_mk]
+  change Continuous fun B : Matrix m n 𝕜 =>
+    (⟨B * ρ.mat * B.conjTranspose, _⟩ : HermitianMat m 𝕜)
   fun_prop
 
 end conj
@@ -452,7 +462,7 @@ noncomputable def lin : EuclideanSpace 𝕜 n →L[𝕜] EuclideanSpace 𝕜 n w
 
 @[simp]
 theorem isSymmetric : A.lin.IsSymmetric :=
-  Matrix.isHermitian_iff_isSymmetric.mp A.H
+  Matrix.isSymmetric_toEuclideanLin_iff.mpr A.H
 
 @[simp]
 theorem lin_zero : (0 : HermitianMat n 𝕜).lin = 0 := by
@@ -561,8 +571,11 @@ theorem diagonal_mul (c : ℝ) : diagonal 𝕜 (fun x ↦ c * f x) = c • diago
 theorem diagonal_conj_diagonal [Fintype n] :
     (diagonal 𝕜 f).conj (diagonal 𝕜 g) = diagonal 𝕜 (fun i ↦ f i * (g i)^2) := by
   ext1
-  simp [diagonal, conj]
-  intro
+  simp only [conj_apply_mat, diagonal_mat, Matrix.diagonal_conjTranspose,
+    Matrix.diagonal_mul_diagonal]
+  congr 1
+  funext i
+  simp only [Pi.star_apply, RCLike.star_def, RCLike.conj_ofReal, map_mul, map_pow]
   ring
 
 /--

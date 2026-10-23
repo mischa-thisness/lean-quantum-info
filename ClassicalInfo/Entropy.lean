@@ -56,8 +56,9 @@ theorem H₁_le_exp_m1 (p : Prob) : H₁ p ≤ Real.exp (-1) :=
 
 theorem H₁_concave : ∀ (x y : Prob), ∀ (p : Prob), p[H₁ x ↔ H₁ y] ≤ H₁ (p[x ↔ y]) := by
   intros x y p
-  simp only [H₁, smul_eq_mul, Prob.coe_one_minus, Mixable.mix, Mixable.mix_ab, Mixable.mkT_instUniv,
-    Prob.mkT_mixable, Prob.to_U_mixable, Mixable.to_U_instUniv, Prob.to_U_mixable]
+  change (p : ℝ) * Real.negMulLog x + ((1 - p : Prob) : ℝ) * Real.negMulLog y ≤
+    Real.negMulLog ((p : ℝ) * (x : ℝ) + ((1 - p : Prob) : ℝ) * (y : ℝ))
+  simp only [Prob.coe_one_minus]
   by_cases hxy : x = y
   · subst hxy
     ring_nf

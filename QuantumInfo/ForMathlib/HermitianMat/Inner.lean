@@ -452,7 +452,9 @@ theorem dist_le_of_mem_Icc (x : HermitianMat d 𝕜) (hA : A ≤ x) (hB : x ≤ 
   conv => enter [2, 1]; equals (B - x) + (x - A) => abel
   rw [← sq_le_sq₀ (norm_nonneg _) (norm_nonneg _)]
   rw [norm_add_pow_two_real, le_add_iff_nonneg_left]
-  suffices 0 ≤ ⟪B - x, x - A⟫ by positivity
+  suffices h : 0 ≤ ⟪B - x, x - A⟫ by
+    change 0 ≤ ‖B - x‖ ^ 2 + 2 * ⟪B - x, x - A⟫
+    exact add_nonneg (_root_.sq_nonneg _) (mul_nonneg (by norm_num) h)
   apply inner_ge_zero <;> rwa [sub_nonneg]
 
 omit [Fintype n] in
@@ -486,7 +488,7 @@ instance : OrderClosedTopology (HermitianMat d 𝕜) where
   isClosed_le' := by
     classical
     convert IsClosed.preimage (X := (HermitianMat d 𝕜 × HermitianMat d 𝕜))
-      (f := fun xy ↦ (xy.2 - xy.1)) (by fun_prop) isClosed_nonneg
+      (f := fun xy ↦ (xy.2 - xy.1)) (by fun_prop) isClosed_nonneg using 1
     ext ⟨x, y⟩
     simp only [Set.mem_setOf_eq, Set.mem_preimage, ← sub_nonneg (b := x)]
 

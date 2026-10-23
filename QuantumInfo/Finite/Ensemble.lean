@@ -324,11 +324,9 @@ theorem spectral_decomposition_sum {d 𝕜 : Type*} [Fintype d] [DecidableEq d] 
 
 /-- The spectral pure-state ensemble of `ρ` mixes to `ρ` -/
 theorem spectral_ensemble_mix {ρ : MState d} : mix (↑(spectral_ensemble ρ) : MEnsemble d d) = ρ := by
-  ext i j
-  convert rfl;
-  convert rfl;
-  apply MState.ext_m;
-  convert Ensemble.mix_of _
-  convert (spectral_decomposition_sum ρ.Hermitian) using 1
+  apply MState.ext_m
+  rw [mix_of]
+  convert (spectral_decomposition_sum ρ.Hermitian).symm using 1
+  rfl
 
 end Ensemble

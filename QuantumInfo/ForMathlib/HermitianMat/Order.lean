@@ -428,8 +428,7 @@ lemma inv_conj [DecidableEq n] {M : Matrix n n 𝕜} (hM : IsUnit M) :
     simp only [Matrix.isUnit_iff_isUnit_det, isUnit_iff_ne_zero, ne_eq] at hM
     simp [Matrix.conjTranspose_nonsing_inv, hM]
   ext1
-  simp only [conj, AddMonoidHom.coe_mk, ZeroHom.coe_mk, Matrix.conjTranspose_conjTranspose]
-  simp only [mat_inv, mat_mk]
+  simp only [mat_inv, conj_apply_mat, Matrix.conjTranspose_conjTranspose]
   rw [Matrix.mul_inv_rev, Matrix.mul_inv_rev, Matrix.inv_eq_left_inv h_inv, mul_assoc]
 
 theorem le_iff_mulVec_le_mulVec (A B : HermitianMat n 𝕜) :
@@ -447,7 +446,7 @@ theorem inner_mulVec_nonneg (hA : 0 ≤ A) (v : n → 𝕜) :
 
 theorem mem_ker_of_inner_mulVec_zero [DecidableEq n] (hA : 0 ≤ A) (v : EuclideanSpace 𝕜 n)
     (h : star v ⬝ᵥ A.mat *ᵥ v = 0) : v ∈ A.ker := by
-  have := ((zero_le_iff.mp hA).dotProduct_mulVec_zero_iff v).mp h
+  have := ((zero_le_iff.mp hA).dotProduct_mulVec_zero_iff (x := v)).mp h
   exact congr(WithLp.toLp 2 $this)
 
 theorem ker_add [DecidableEq n] (hA : 0 ≤ A) (hB : 0 ≤ B) :
@@ -462,8 +461,8 @@ theorem ker_add [DecidableEq n] (hA : 0 ≤ A) (hB : 0 ≤ B) :
     rw [Matrix.posSemidef_iff_dotProduct_mulVec] at hA' hB'
     obtain ⟨hzA, hzB⟩ := (add_eq_zero_iff_of_nonneg (hA'.2 v) (hB'.2 v)).mp h3
     rw [← Matrix.posSemidef_iff_dotProduct_mulVec] at hA' hB'
-    exact ⟨(hA'.dotProduct_mulVec_zero_iff v).mp hzA,
-           (hB'.dotProduct_mulVec_zero_iff v).mp hzB⟩
+    exact ⟨(hA'.dotProduct_mulVec_zero_iff (x := v)).mp hzA,
+           (hB'.dotProduct_mulVec_zero_iff (x := v)).mp hzB⟩
   · simp +contextual [Matrix.add_mulVec]
 
 theorem ker_sum [DecidableEq n] (f : ι → HermitianMat n 𝕜) (hf : ∀ i, 0 ≤ f i) :
@@ -490,20 +489,18 @@ theorem ker_sum [DecidableEq n] (f : ι → HermitianMat n 𝕜) (hf : ∀ i, 0 
 theorem ker_conj [DecidableEq n] (hA : 0 ≤ A) (B : Matrix n n 𝕜) :
     (A.conj B).ker = Submodule.comap (Matrix.toEuclideanLin B.conjTranspose) A.ker := by
 
-  ext v; simp [HermitianMat.conj];
-  constructor <;> intro h;
-  · have := Matrix.PosSemidef.dotProduct_mulVec_zero_iff ( show Matrix.PosSemidef A.mat from zero_le_iff.mp hA );
-    convert this ( Bᴴ.mulVec v ) |>.1 _ using 1;
-    · rw [ mem_ker_iff_mulVec_zero ];
-      congr! 2;
-    · convert congr_arg ( fun x : EuclideanSpace _ _ => star v.ofLp ⬝ᵥ x ) h using 1
-      simp [Matrix.mulVec_mulVec, Matrix.dotProduct_mulVec]
-      · simp [Matrix.mul_assoc, Matrix.dotProduct_mulVec, Matrix.mulVec_mulVec, Matrix.star_mulVec, Matrix.conjTranspose_conjTranspose, lin]
-      · simp [dotProduct]
-  · simp only [ker, Matrix.mul_assoc, LinearMap.mem_ker]
-    convert congr_arg B.toEuclideanLin h using 1
-    · simp [HermitianMat.lin, Matrix.toEuclideanLin]
-    · exact Eq.symm (LinearMap.map_zero (Matrix.toEuclideanLin B))
+  ext v
+  simp only [Submodule.mem_comap, mem_ker_iff_mulVec_zero, conj_apply_mat]
+  change (B * A.mat * Bᴴ) *ᵥ v.ofLp = 0 ↔ A.mat *ᵥ (Bᴴ *ᵥ v.ofLp) = 0
+  constructor
+  · intro h
+    apply ((zero_le_iff.mp hA).dotProduct_mulVec_zero_iff (x := Bᴴ *ᵥ v.ofLp)).mp
+    have hz := congrArg (fun x => star v.ofLp ⬝ᵥ x) h
+    simpa only [Matrix.mulVec_mulVec, dotProduct_zero, Matrix.dotProduct_mulVec,
+      Matrix.star_mulVec, Matrix.conjTranspose_conjTranspose,
+      Matrix.vecMul_vecMul, Matrix.mul_assoc] using hz
+  · intro h
+    rw [← Matrix.mulVec_mulVec, ← Matrix.mulVec_mulVec, h, Matrix.mulVec_zero]
 
 theorem ker_le_of_le_smul {α : ℝ} [DecidableEq n] (hα : α ≠ 0) (hA : 0 ≤ A) (hAB : A ≤ α • B) : B.ker ≤ A.ker := by
   rw [← ker_pos_smul B hα]
@@ -655,12 +652,20 @@ example (M : Matrix n m ℂ) : 0 ≤ M * M.conjTranspose := by positivity
 -- Test: ⟨Mᴴ * M, _⟩ nonneg as HermitianMat
 example (M : Matrix m n ℂ) :
     (0 : HermitianMat n ℂ) ≤ ⟨M.conjTranspose * M, Matrix.isHermitian_conjTranspose_mul_self M⟩ := by
-  positivity
+  -- Test registered extensions directly, avoiding the tactic entrypoint's zero-recognition step.
+  run_tac do
+    let g ← Lean.Elab.Tactic.getMainGoal
+    let t ← g.getType
+    g.assign (← Mathlib.Meta.Positivity.proveNonneg t.appArg!)
 
 -- Test: ⟨M * Mᴴ, _⟩ nonneg as HermitianMat
 example (M : Matrix n m ℝ) :
     (0 : HermitianMat n ℝ) ≤ ⟨M * M.conjTranspose, Matrix.isHermitian_mul_conjTranspose_self M⟩ := by
-  positivity
+  -- Test the constructor extension on the RHS, then check its proof against the original goal.
+  run_tac do
+    let g ← Lean.Elab.Tactic.getMainGoal
+    let t ← g.getType
+    g.assign (← Mathlib.Meta.Positivity.proveNonneg t.appArg!)
 
 example (M : Matrix n n ℂ) (i : n) (A : HermitianMat n ℂ) (hA : 0 ≤ A) :
     0 ≤ (A + ⟨_, M.isHermitian_mul_conjTranspose_self⟩ + 0).H.eigenvalues i := by

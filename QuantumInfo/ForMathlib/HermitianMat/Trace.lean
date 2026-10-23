@@ -152,7 +152,9 @@ theorem trace_eq_one_iff (A : HermitianMat n 𝕜) : A.trace = 1 ↔ A.mat.trace
 @[simp]
 theorem trace_reindex (A : HermitianMat n ℂ) (e : n ≃ m) :
     (A.reindex e).trace = A.trace := by
-  simp [reindex, trace_eq_re_trace]
+  simp only [trace_eq_re_trace, mat_reindex, Matrix.trace, Matrix.diag, Matrix.reindex_apply,
+    Matrix.submatrix_apply]
+  exact congrArg RCLike.re (Equiv.sum_comp e.symm (fun i => A.mat i i))
 
 end RCLike
 section partialTrace

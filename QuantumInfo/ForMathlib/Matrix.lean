@@ -269,7 +269,7 @@ theorem zero_dotProduct_zero_iff : (∀ x : m → 𝕜, 0 = star x ⬝ᵥ A.mulV
   constructor
   · intro h
     ext i j
-    have h₂ := fun x ↦ (PosSemidef.dotProduct_mulVec_zero_iff hA x).mp (h x).symm
+    have h₂ := fun x ↦ (PosSemidef.dotProduct_mulVec_zero_iff hA (x := x)).mp (h x).symm
     classical have : DecidableEq m := inferInstance
     convert congrFun (h₂ (Pi.single j 1)) i using 1 <;> simp
   · rintro rfl
@@ -319,7 +319,7 @@ theorem ker_range_antitone {d : Type*} [Fintype d] [DecidableEq d] {A B : Matrix
     LinearMap.ker A.toEuclideanLin ≤ LinearMap.ker B.toEuclideanLin ↔
     LinearMap.range B.toEuclideanLin ≤ LinearMap.range A.toEuclideanLin
      := by
-  rw [Matrix.isHermitian_iff_isSymmetric] at hA hB
+  rw [← Matrix.isSymmetric_toEuclideanLin_iff] at hA hB
   exact ContinuousLinearMap.ker_le_ker_iff_range_le_range
     (T := Matrix.toEuclideanCLM.toFun B) (U := Matrix.toEuclideanCLM.toFun A) hB hA
 
@@ -709,7 +709,7 @@ theorem PosSemidef.rsmul {n : Type*} [Fintype n] {M : Matrix n n ℂ} (hM : M.Po
     rw [key, dotProduct_smul]
     exact smul_nonneg (by exact_mod_cast hc) h
 
-theorem PosDef.Convex {n 𝕜 : Type*} [Fintype n] [RCLike 𝕜] : Convex ℝ (Matrix.PosDef (n := n) (R := 𝕜)) := by
+theorem PosDef.Convex {n 𝕜 : Type*} [Fintype n] [RCLike 𝕜] : Convex ℝ {A : Matrix n n 𝕜 | A.PosDef} := by
   intro A hA B hB a b ha hb hab
   rcases ha.lt_or_eq with ha | rfl
   · apply (hA.smul ha).add_posSemidef
@@ -1426,13 +1426,13 @@ theorem IsHermitian.spectrum_subset_Iic_of_sub {d 𝕜 : Type*} [Fintype d] [Dec
     convert h
     -- NOTE (Lean v4.31.0 upgrade): defeq now respects transparency, so `convert`
     -- emits the `Preorder` congruence goal it used to absorb; it closes by `rfl`.
-    case e'_2 => rfl
+    all_goals try rfl
     -- NOTE (Lean v4.31.0 upgrade): `rw [iInf, iSup]` no longer unfolds via
     -- equation theorems; go through `sInf_range` / `sSup_range` instead.
     rw [← sInf_range, ← sSup_range,
       ← spectrum_real_eq_range_eigenvalues, ← spectrum_real_eq_range_eigenvalues]
     rw [← spectrum.neg_eq, csInf_neg ?_ (A.finite_real_spectrum.bddAbove), neg_neg]
-    exact IsSelfAdjoint.spectrum_nonempty hA.isSelfAdjoint
+    exact ContinuousFunctionalCalculus.spectrum_nonempty A hA.isSelfAdjoint
   · convert hl using 1
     abel
 

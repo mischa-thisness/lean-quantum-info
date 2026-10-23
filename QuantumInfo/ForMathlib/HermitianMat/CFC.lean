@@ -407,7 +407,7 @@ theorem continuousOn_cfc_fun {T : Set ℝ}
   simp_rw [continuousOn_iff_continuous_restrict] at hf ⊢
   apply Continuous.subtype_mk
   conv => enter [1, x]; apply A.cfc_toMat_eq_sum_smul_proj (f x)
-  unfold Set.restrict at hf
+  unfold Set.domRestrict at hf
   apply continuous_finsetSum _
   rw [A.H.spectrum_real_eq_range_eigenvalues] at hA
   refine fun i _ ↦ Continuous.smul (hf _ (by grind)) (by fun_prop)
@@ -780,9 +780,9 @@ lemma continuousWithinAt_cfc_of_continuousOn {T : Set ℝ} {g : ℝ → ℝ}
       exact fun x hx => le_of_lt ( hδ x ( hB.2 hx ) _ ( hU.2 B hB.1 hx |> Classical.choose_spec |> And.left ) ( hU.2 B hB.1 hx |> Classical.choose_spec |> And.right ) ) |> le_trans <| by norm_num;
     generalize_proofs at *; (
     have h_diff_small : ‖B.cfc g - B.cfc h‖ ≤ Real.sqrt (Fintype.card d) * (ε / (Real.sqrt (Fintype.card d) + 1)) := by
-      apply_rules [ norm_cfc_sub_le_of_sup_le ];
-      · positivity;
-      · exact fun x hx => hx
+      apply norm_cfc_sub_le_of_sup_le (T := spectrum ℝ B.mat)
+        (fun _ hx => hx) (by positivity)
+      simpa only [Real.norm_eq_abs] using h_diff_small
     generalize_proofs at *; (
     exact h_diff_small.trans_lt ( by rw [ mul_div, div_lt_iff₀ ] <;> nlinarith [ Real.sqrt_nonneg ( Fintype.card d : ℝ ), Real.sq_sqrt ( Nat.cast_nonneg ( Fintype.card d ) ) ] ))));
   rw [ Metric.continuousWithinAt_iff ] at *;
