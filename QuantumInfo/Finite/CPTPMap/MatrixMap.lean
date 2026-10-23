@@ -60,7 +60,9 @@ def of_choi_matrix (M : Matrix (B × A) (B × A) R) : MatrixMap A B R where
 @[simp]
 theorem map_choi_inv (M : Matrix (B × A) (B × A) R) : choi_matrix (of_choi_matrix M) = M := by
   ext ⟨i₁,i₂⟩ ⟨j₁,j₂⟩
-  simp [of_choi_matrix, choi_matrix, Matrix.single, ite_and]
+  change (∑ a₁, ∑ a₂, (Matrix.single i₂ j₂ (1 : R)) a₁ a₂ *
+    M (i₁, a₁) (j₁, a₂)) = M (i₁, i₂) (j₁, j₂)
+  simp [Matrix.single, ite_and, ite_mul]
 
 /-- Proves that `MatrixMap.choi_matrix` and `MatrixMap.of_choi_matrix` inverses. -/
 @[simp]

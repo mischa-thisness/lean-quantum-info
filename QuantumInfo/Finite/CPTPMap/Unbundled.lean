@@ -734,7 +734,7 @@ theorem kron_of_kraus {A B C D R : Type*} [Fintype A] [Fintype B] [Fintype C] [F
   apply MatrixMap.choi_matrix_inj
   ext ⟨ b, a ⟩ ⟨ d, c ⟩
   simp only [of_kraus] ;
-  simp only [choi_matrix, LinearMap.coe_sum, LinearMap.coe_mk, AddHom.coe_mk, Finset.sum_apply]
+  simp only [choi_matrix, Matrix.of_apply, LinearMap.coe_sum, LinearMap.coe_mk, AddHom.coe_mk, Finset.sum_apply]
   rw [ MatrixMap.kron_def ]
   simp only [LinearMap.coe_sum, LinearMap.coe_mk, AddHom.coe_mk, Finset.sum_apply,
     Matrix.sum_apply, Matrix.mul_apply, Matrix.conjTranspose_apply, Matrix.kroneckerMap_apply,
