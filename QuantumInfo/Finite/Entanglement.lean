@@ -209,12 +209,11 @@ The function `Sᵥₙ ∘ traceRight ∘ pure` is phase-invariant because `pure`
 same mixed state, so it descends to `KetUpToPhase` via `pureQ`. -/
 def EoF : MState (d₁ × d₂) → ℝ≥0 :=
   convex_roof (KetUpToPhase.lift
-    (fun ψ ↦ ⟨Sᵥₙ (pure ψ).traceRight, Sᵥₙ_nonneg (pure ψ).traceRight⟩)
+    (fun ψ ↦ NNReal.mk (Sᵥₙ (pure ψ).traceRight) (Sᵥₙ_nonneg (pure ψ).traceRight))
     (fun ψ φ h ↦ by
-      simp only
-      congr 1
-      congr 1
-      exact congrArg MState.traceRight ((MState.PhaseEquiv_iff_pure_eq ψ φ).mp h)))
+      apply NNReal.eq
+      exact congrArg (fun ρ : MState (d₁ × d₂) => Sᵥₙ ρ.traceRight)
+        ((MState.PhaseEquiv_iff_pure_eq ψ φ).mp h)))
 
 /-
 The partial trace of the maximally entangled state is the maximally mixed state.
@@ -232,15 +231,12 @@ theorem traceRight_pure_MES (d : Type*) [Fintype d] [DecidableEq d] [Nonempty d]
       simp only [map_inv₀, Complex.conj_ofReal]
       ring_nf; norm_cast; norm_num;
     · grind
-  unfold MState.pure MState.traceRight MState.uniform
+  apply MState.ext_m
   ext i j
-  convert h_partial_trace i j
-  simp_all only [Pi.star_apply, RCLike.star_def, one_div, Complex.ofReal_inv,
-    Complex.ofReal_natCast, mul_ite, mul_one, mul_zero, HermitianMat.mat_apply,
-    coe_ofClassical, ProbDistribution.uniform_def, Finset.card_univ]
-  unfold HermitianMat.diagonal
-  simp_all only [map_inv₀, map_natCast]
-  rfl
+  simpa [MState.m, MState.traceRight, HermitianMat.traceRight, Matrix.traceRight,
+    MState.pure, Matrix.vecMulVec_apply, MState.uniform, MState.ofClassical,
+    HermitianMat.diagonal, Matrix.diagonal_apply, ProbDistribution.uniform_def, one_div,
+    Ket.apply, -HermitianMat.mat_apply] using h_partial_trace i j
 
 /-
 The von Neumann entropy of a state is equal to the trace of `ρ log ρ` (technically `cfc ρ negMulLog`).
