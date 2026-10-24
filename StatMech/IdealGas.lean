@@ -89,7 +89,7 @@ theorem PartitionZ_eq (hV : 0 < V) (hβ : 0 < β) :
       else Real.exp (-(β * ∑ x_1 : Fin n × Fin 3, x.2 (x_1.1, x_1.2) ^ 2 / 2)) := by
     apply Measurable.ite
     · simp_rw [measurableSet_setOf]
-      convert Measurable.comp h_measurable_box measurable_fst
+      simpa only [Function.comp_def] using Measurable.comp h_measurable_box measurable_fst
     · fun_prop
     · fun_prop
 
@@ -111,7 +111,11 @@ theorem PartitionZ_eq (hV : 0 < V) (hβ : 0 < β) :
   dsimp
   conv =>
     enter [1, 1, 2, x]
-    rw [MeasureTheory.lintegral_const_mul' _ _ (ENNReal.ofReal_ne_top)]
+    rw [MeasureTheory.lintegral_const_mul'
+      (ENNReal.ofReal (if ¬∃ i j, V ^ (3⁻¹ : ℝ) / 2 < |x (i, j)| then (1 : ℝ) else 0))
+      (fun y : Fin n × Fin 3 → ℝ =>
+        ENNReal.ofReal (Real.exp (-(β * ∑ i : Fin n × Fin 3, y (i.1, i.2) ^ 2 / 2))))
+      ENNReal.ofReal_ne_top]
 
 
   rw [MeasureTheory.lintegral_mul_const, ENNReal.toReal_mul]
@@ -171,7 +175,7 @@ theorem PartitionZ_eq (hV : 0 < V) (hβ : 0 < β) :
     have h_gaussian :=
       GaussianFourier.integral_rexp_neg_mul_sq_norm (V := PiLp 2 (fun (_ : Fin n × Fin 3) ↦ ℝ)) (half_pos hβ)
     apply (Eq.trans ?_ h_gaussian).trans ?_
-    · have := (EuclideanSpace.volume_preserving_measurableEquiv (Fin n × Fin 3))
+    · have := (EuclideanSpace.volume_preserving_symm_measurableEquiv_toLp (Fin n × Fin 3))
       rw [← this.integral_comp (MeasurableEquiv.measurableEmbedding _)]
       congr! 3 with x
       simp_rw [div_eq_inv_mul, ← Finset.mul_sum, ← mul_assoc, neg_mul, mul_comm, PiLp.norm_sq_eq_of_L2]

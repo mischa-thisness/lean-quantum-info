@@ -67,3 +67,29 @@ After this checkpoint, an isolated helper may own only
 admissions. The main dependency worker continues all other modules. A subsequent
 receipt must distinguish nine-consumer success from full-library success and
 strict kernel checking.
+
+## Progress after the initial checkpoint
+
+The following source work is validated by wrapper build47 (exit0,
+`StatMech` plus eight direct PhysProof imports): `CPTPMap.Bundled`,
+`CPTPMap.CPTP`, `CPTPMap.Unbundled`, `Entropy.SSA`, `Entropy.VonNeumann`,
+`MState`, `POVM`, and `Qubit.Basic`. This includes all three StatMech source
+modules. Channel purification uses explicit pointwise congruence; measurement
+and spectral entropy use explicit matrix/eigenvalue equalities; controlled
+unitary simplification is restricted to the required entry identities.
+Thermodynamic derivative-order and Euclidean measure-equivalence APIs were
+updated without changing their statements.
+
+The independently signed LimSupInf helper commit
+`b73b6cd301c8ebf64c89427898cd215d83d3a9ee` was reviewed and merged preserving
+history. Its two edits remove obsolete explicit arguments to NNReal `zero_le`.
+The module passed both its helper build and this worker's build45.
+
+First all-library build43 (`QuantumInfo ClassicalInfo StatMech`) failed in
+LimSupInf, ThermoQuantities, Qubit.Basic, and Relative; the first three are now
+repaired. Subsequent full StatMech validation exposed and repaired IdealGas.
+The ninth direct PhysProof import, `Entanglement`, imports the aggregate
+`QuantumInfo.Finite.Entropy`, which includes `Relative`. The isolated Relative
+helper is still working. Modules depending on Relative, including
+resource-theory/Stein's lemma modules, still require their full elaboration pass.
+A complete nine-consumer/full-library success is not yet established.
