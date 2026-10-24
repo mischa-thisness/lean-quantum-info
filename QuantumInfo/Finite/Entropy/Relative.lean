@@ -22,6 +22,11 @@ variable {α : ℝ} {ρ σ : MState d}
 
 open scoped InnerProductSpace RealInnerProductSpace HermitianMat
 
+private lemma hermitian_lin_ofLp (A : HermitianMat d 𝕜) (v : EuclideanSpace 𝕜 d) :
+    (A.lin v).ofLp = A.mat.mulVec v := rfl
+
+attribute [local simp] hermitian_lin_ofLp
+
 /-!
 To do relative entropies, we start with the _sandwiched Renyi Relative Entropy_ which is a nice general form.
 Then instead of proving many theorems (like DPI, relabelling, additivity, etc.) several times, we just prove
@@ -189,33 +194,18 @@ lemma HermitianMat.trace_rpow_le_trace_of_le_one
 
 private lemma trace_conj_rpow_eq_inner (hα₀ : 0 < α) (hα : α < 1) :
     ((ρ.M ^ α).conj (σ.M ^ ((1 - α) / (2 * α) * α)).mat).trace = ⟪ρ.M ^ α, σ.M ^ (1 - α)⟫_ℝ := by
-  convert congr_arg _ ( HermitianMat.inner_eq_trace_rc _ _ ) using 2;
-  rotate_left;
-  rotate_left;
-  rotate_left;
-  exact d;
-  exact ℂ;
-  all_goals try infer_instance;
-  exact ρ ^ α;
-  exact σ ^ ( 1 - α );
-  rotate_right;
-  exact fun x => x.re;
-  · unfold HermitianMat.conj;
-    simp [ Matrix.trace, Matrix.mul_apply, inner]
-    rw [ show ( 1 - α ) / ( 2 * α ) * α = ( 1 - α ) / 2 by rw [ div_mul_eq_mul_div, div_eq_iff ] <;> linarith ];
-    -- By the properties of the trace, we can rearrange the terms inside the trace.
-    have h_trace : Matrix.trace ((σ.M ^ ((1 - α) / 2)).mat * (ρ.M ^ α).mat * (σ.M ^ ((1 - α) / 2)).mat) = Matrix.trace ((ρ.M ^ α).mat * (σ.M ^ (1 - α)).mat) := by
-      have h_trace : (σ.M ^ ((1 - α) / 2)).mat * (σ.M ^ ((1 - α) / 2)).mat = (σ.M ^ (1 - α)).mat := by
-        have := σ.nonneg;
-        rw [ ← HermitianMat.mat_rpow_add this ]
-        ring_nf
-        linarith;
-      rw [ ← h_trace, Matrix.mul_assoc ];
-      rw [ ← Matrix.trace_mul_comm ]
-      simp [ Matrix.mul_assoc ]
-    convert congr_arg Complex.re h_trace using 1;
-    simp [ Matrix.trace, Matrix.mul_apply ];
-  · exact HermitianMat.inner_eq_re_trace _ _
+  have ht : (1 - α) / (2 * α) * α = (1 - α) / 2 := by
+    field_simp
+  rw [ht]
+  have hpow : (σ.M ^ ((1 - α) / 2)).mat * (σ.M ^ ((1 - α) / 2)).mat =
+      (σ.M ^ (1 - α)).mat := by
+    rw [← HermitianMat.mat_rpow_add σ.nonneg (by linarith)]
+    congr 2
+    ring
+  rw [HermitianMat.trace_eq_re_trace, HermitianMat.inner_eq_re_trace,
+    HermitianMat.conj_apply_mat, HermitianMat.conjTranspose_mat,
+    Matrix.trace_mul_cycle, hpow, Matrix.trace_mul_comm]
+
 
 private lemma inner_rpow_le_one (hα₀ : 0 < α) (hα : α < 1) :
     ⟪ρ.M ^ α, σ.M ^ (1 - α)⟫_ℝ ≤ 1 := by
@@ -258,17 +248,19 @@ private theorem sandwiched_trace_of_lt_1 (hα₀ : 0 < α) (hα : α < 1) :
 lemma HermitianMat.rpow_neg_mul_rpow_eq_supportProj
     {A : HermitianMat d ℂ} (hA : 0 ≤ A) {p : ℝ} (hp : p ≠ 0) :
     (A ^ (-p)).mat * (A ^ p).mat = A.supportProj.mat := by
-  unfold HermitianMat.supportProj;
-  have h_cfc : (A ^ (-p)).mat * (A ^ p).mat = (A.cfc (fun x => x ^ (-p))) * (A.cfc (fun x => x ^ p)) := by
-    congr! 1;
-  rw [ h_cfc, ← mat_cfc_mul ];
-  have h_cfc : ∀ x : ℝ, 0 ≤ x → x ^ (-p) * x ^ p = if x = 0 then 0 else 1 := by
-    intro x hx; by_cases hx' : x = 0 <;> simp [ hx', Real.rpow_neg, hx, hp ] ;
-  have h_cfc_eq : (A.cfc (fun x => x ^ (-p) * x ^ p)) = (A.cfc (fun x => if x = 0 then 0 else 1)) := by
-    apply cfc_congr_of_nonneg hA;
-    exact fun x hx => h_cfc x hx;
-  convert congr_arg ( fun x : HermitianMat d ℂ => x.val ) h_cfc_eq using 1;
-  exact congr_arg ( fun x : HermitianMat d ℂ => x.val ) ( supportProj_eq_cfc A )
+  rw [HermitianMat.rpow_eq_cfc, HermitianMat.rpow_eq_cfc, ← mat_cfc_mul]
+  change (A.cfc (fun x => x ^ (-p) * x ^ p)).mat = A.supportProj.mat
+  have h_cfc_eq : A.cfc (fun x => x ^ (-p) * x ^ p) =
+      A.cfc (fun x => if x = 0 then 0 else 1) := by
+    apply cfc_congr_of_nonneg hA
+    intro x hx
+    by_cases hx' : x = 0
+    · simp [hx', hp]
+    · change x ^ (-p) * x ^ p = if x = 0 then 0 else 1
+      rw [if_neg hx', Real.rpow_neg (show 0 ≤ x from hx),
+        inv_mul_cancel₀ ((Real.rpow_ne_zero (show 0 ≤ x from hx) hp).mpr hx')]
+  rw [h_cfc_eq, ← supportProj_eq_cfc]
+
 
 lemma HermitianMat.supportProj_mul_self (A : HermitianMat d ℂ) :
     A.supportProj.mat * A.mat = A.mat := by
@@ -346,7 +338,7 @@ lemma HermitianMat.mul_supportProj_of_ker_le {A B : HermitianMat d ℂ}
     replace h_supportProj_mul_B := congr(Matrix.mulVec $h_supportProj_mul_B w)
     replace hw := congr(WithLp.ofLp $hw)
     simp only [ContinuousLinearMap.coe_coe] at hw
-    simpa only [← hw, ← Matrix.mulVec_mulVec] using h_supportProj_mul_B
+    simpa only [← hw, ← Matrix.mulVec_mulVec, hermitian_lin_ofLp] using h_supportProj_mul_B
   -- By definition of matrix multiplication, if B.supportProj * A * v = A * v for all vectors v, then B.supportProj * A = A.
   have h_matrix_eq : ∀ (M N : Matrix d d ℂ), (∀ v : EuclideanSpace ℂ d, M.mulVec (N.mulVec v) = N.mulVec v) → M * N = N := by
     intro M N hMN
@@ -432,9 +424,7 @@ private theorem sandwichedRelRentropy_nonneg_α_lt_1 (h : σ.M.ker ≤ ρ.M.ker)
 
 private theorem sandwichedRelRentropy_nonneg_α_gt_1 (h : σ.M.ker ≤ ρ.M.ker) (hα : α > 1) :
     0 ≤ ((ρ.M.conj (σ.M ^ ((1 - α)/(2 * α)) ).mat) ^ α).trace.log / (α - 1) := by
-  grw [← sandwiched_trace_of_gt_1 h hα]
-  · simp
-  · linarith
+  exact div_nonneg (Real.log_nonneg (sandwiched_trace_of_gt_1 h hα)) (by linarith)
 
 
 private lemma sandwichedRelRentropy.trace_at_one (ρ σ : MState d) :
@@ -474,8 +464,8 @@ private lemma hasDerivAt_trace_rpow_at_one (B : HermitianMat d ℂ) (hB : 0 ≤ 
   have h_deriv : ∀ i, HasDerivAt (fun α : ℝ => (B.H.eigenvalues i) ^ α) (B.H.eigenvalues i * Real.log (B.H.eigenvalues i)) 1 := by
     intro i
     by_cases h_pos : 0 < B.H.eigenvalues i;
-    · convert HasDerivAt.rpow ( hasDerivAt_const _ _ ) ( hasDerivAt_id 1 ) h_pos using 1
-      simp only [id_eq, mul_one, sub_self, Real.rpow_zero, Real.rpow_one, one_mul, zero_add]
+    · convert HasDerivAt.rpow ( hasDerivAt_const _ _ ) ( hasDerivAt_id 1 ) h_pos using 1 <;>
+        simp
     · have h_zero : B.H.eigenvalues i = 0 := by
         exact le_antisymm ( le_of_not_gt h_pos ) ( by simpa using hB.eigenvalues_nonneg i )
       simp [h_zero]
@@ -585,8 +575,7 @@ private lemma hasDerivAt_inner_rpow_at_zero (h : σ.M.ker ≤ ρ.M.ker) :
       intro i
       rcases (σ.eigenvalue_nonneg i).lt_or_eq' with h_pos | h_zero
       · simp only [h_pos, Real.rpow_def_of_pos, mul_comm]
-        convert ((hasDerivAt_id 0).mul (hasDerivAt_const _ _)).exp.const_mul (eigenWeight ρ σ i ) using 1
-        simp
+        convert ((hasDerivAt_id 0).mul (hasDerivAt_const 0 (Real.log (σ.M.H.eigenvalues i)))).exp.const_mul (eigenWeight ρ σ i ) using 1 <;> simp [Pi.mul_apply]
       · simp [Real.rpow_def_of_nonpos, mul_comm, h_zero]
         convert hasDerivAt_const (0 : ℝ) (0 : ℝ) using 1
         ext1 u
@@ -612,7 +601,8 @@ private lemma hasDerivAt_trace_conj_at_one {ρ σ : MState d}
   have h_chain : HasDerivAt (fun α : ℝ => ⟪ρ.M, σ.M ^ ((1 - α) / α)⟫) (⟪ρ.M, σ.M.log⟫ * (-1)) 1 := by
     apply HasDerivAt.comp (h₂ := fun u => ⟪ρ.M, σ.M ^ u⟫) (h := fun α => (1 - α) / α)
     · simpa using hasDerivAt_inner_rpow_at_zero h
-    · simpa using HasDerivAt.div ( hasDerivAt_id ( 1 : ℝ ) |> HasDerivAt.const_sub 1 ) ( hasDerivAt_id ( 1 : ℝ ) ) ( by norm_num )
+    · convert HasDerivAt.div (hasDerivAt_id (1 : ℝ) |>.const_sub 1)
+        (hasDerivAt_id (1 : ℝ)) (by norm_num) using 1 <;> first | rfl | norm_num
   ring_nf at h_chain
   apply h_chain.congr_of_eventuallyEq _
   filter_upwards [ lt_mem_nhds zero_lt_one ] with α hα
@@ -631,7 +621,7 @@ private lemma scalar_rpow_cross_term {b : ℝ → ℝ} {c : ℝ}
     (hb : HasDerivAt b (deriv b 1) 1) (hc : b 1 = c) (hc_pos : 0 < c) :
     HasDerivAt (fun α => b α ^ α - b α) (c * Real.log c) 1 := by
   subst c
-  simpa using (hb.rpow (hasDerivAt_id 1) hc_pos).sub hb
+  convert (hb.rpow (hasDerivAt_id 1) hc_pos).sub hb using 1 <;> first | rfl | simp
 
 /-- For a PSD matrix A, Tr[A^s] - Tr[A] has derivative ⟪A, log A⟫ at s = 1.
     This generalizes `hasDerivAt_trace_rpow_at_one` to give the derivative of the
@@ -681,7 +671,7 @@ private lemma scalar_rpow_cross_term_of_continuous {b : ℝ → ℝ} {c : ℝ}
     rw [ Metric.eventually_nhds_iff ] at *;
     obtain ⟨ ε, ε_pos, hε ⟩ := hb_pos; use ε, ε_pos; intros y hy hy'; rw [ Real.rpow_add ( hε ( show Dist.dist ( 1 + y ) 1 < ε from by simpa using hy ) ), Real.rpow_one ]
     ring_nf
-    norm_num [ hc ] ; ring;
+    norm_num [ hc ]
   -- Use the fact that $b(1 + t) \to c$ as $t \to 0$.
   have h_b : Filter.Tendsto (fun t => b (1 + t)) (nhdsWithin 0 {0}ᶜ) (nhds c) := by
     exact hc ▸ hb_cont.tendsto.comp ( tendsto_nhdsWithin_of_tendsto_nhds ( by norm_num [ Filter.Tendsto ] ) );
@@ -736,7 +726,7 @@ private lemma scalar_rpow_cross_term_of_continuous_zero {b : ℝ → ℝ}
       have h_bound : ∀ᶠ α in nhds 1, 0 ≤ b α ∧ b α ≤ 1 ∧ |α - 1| ≤ 1 / 2 := by
         have h_bound : ∀ᶠ α in nhds 1, 0 ≤ b α ∧ b α ≤ 1 := by
           filter_upwards [ hb_nonneg, hb_cont.eventually ( Metric.ball_mem_nhds _ zero_lt_one ) ] with α hα₁ hα₂ using ⟨ hα₁, by linarith [ abs_lt.mp hα₂ ] ⟩;
-        filter_upwards [ h_bound, Metric.ball_mem_nhds 1 ( show ( 0 : ℝ ) < 1 / 2 by norm_num ) ] with α hα₁ hα₂ using ⟨ hα₁.1, hα₁.2, by simpa using hα₂.out.le ⟩;
+        filter_upwards [ h_bound, Metric.ball_mem_nhds 1 ( show ( 0 : ℝ ) < 1 / 2 by norm_num ) ] with α hα₁ hα₂ using ⟨ hα₁.1, hα₁.2, by simpa only [Real.dist_eq] using hα₂.out.le ⟩;
       filter_upwards [ h_bound, ‹∀ᶠ α in nhds 1, 0 ≤ b α ∧ b α ≤ 1 ∧ |α - 1| ≤ 1 / 2 → |b α ^ α - b α| ≤ |α - 1| * Real.sqrt ( b α ) * |Real.log ( b α )|› ] with α hα₁ hα₂ using by simpa [ abs_of_nonneg hα₁.1 ] using hα₂ hα₁;
     -- Use the fact that $\sqrt{|b(α)|} \cdot |\log(|b(α)|)| \to 0$ as $b(α) \to 0$.
     have h_sqrt_log : Filter.Tendsto (fun α => Real.sqrt (|b α|) * |Real.log (|b α|)|) (nhds 1) (nhds 0) := by
@@ -810,10 +800,9 @@ private lemma conj_rpow_continuousAt_zero
   have h_conj : Filter.Tendsto (fun r : ℝ => A ^ r) (nhdsWithin 0 {0}ᶜ) (nhds A.supportProj) := by
     convert rpow_tendsto_supportProj A using 1;
   have h_conj : Filter.Tendsto (fun r : ℝ => (HermitianMat.conj (A ^ r).mat) ρM) (nhdsWithin 0 {0}ᶜ) (nhds ρM) := by
-    convert Filter.Tendsto.comp ( show Filter.Tendsto ( fun M : { M : Matrix d d ℂ // M.IsHermitian } ↦ ( HermitianMat.conj M.val ) ρM ) ( nhds ( A.supportProj ) ) ( nhds ρM ) from ?_ ) h_conj using 2;
-    convert Continuous.tendsto _ _;
-    · convert conj_supportProj_eq_of_ker_le A ρM hker |> Eq.symm;
-    · fun_prop;
+    have hc : Continuous (fun M : HermitianMat d ℂ => ρM.conj M.mat) := by fun_prop
+    have ht := (hc.tendsto A.supportProj).comp h_conj
+    simpa only [Function.comp_def, conj_supportProj_eq_of_ker_le A ρM hker] using ht
   rw [ Metric.tendsto_nhdsWithin_nhds ] at *;
   exact Metric.tendsto_nhds_nhds.mpr fun ε hε => by rcases h_conj ε hε with ⟨ δ, hδ, H ⟩ ; exact ⟨ δ, hδ, by intro x hx; by_cases hx' : x = 0 <;> aesop ⟩ ;
 
@@ -984,8 +973,9 @@ private lemma trace_cfc_tendsto_of_tendsto (f : ℝ → ℝ)
   have h_trace_cont : Continuous (fun A : HermitianMat d ℂ => A.trace) := by
     exact HermitianMat.trace_Continuous;
   have h_comp_cont : Filter.Tendsto (fun α => (M α).cfc f) (nhds 1) (nhds ((ρ : HermitianMat d ℂ).cfc f)) := by
-    convert h_cfc_cont.tendsto.comp _ using 2;
-    exact tendsto_nhdsWithin_iff.mpr ⟨ hM_cont.tendsto.trans ( by simp [ hM_one ] ), hM_nonneg ⟩;
+    have hm : Filter.Tendsto M (nhds 1) (nhds ρ.M) := by
+      simpa only [hM_one] using hM_cont.tendsto
+    exact h_cfc_cont.tendsto.comp (tendsto_nhdsWithin_iff.mpr ⟨hm, hM_nonneg⟩)
   exact h_trace_cont.continuousAt.tendsto.comp h_comp_cont
 
 /-
@@ -1248,17 +1238,11 @@ lemma ker_le_of_ker_kron_le_left (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSta
           simp_all
           replace h_top := congr(WithLp.ofLp $h_top i)
           simp_all
-          convert h_top using 1;
-          erw [ Matrix.toLpLin_apply ]
-          simp_all only [MState.mat_M, PiLp.ofLp_single, Matrix.mulVec_single,
-            MulOpposite.op_one, Pi.smul_apply, Matrix.col_apply, one_smul]
         exact σ₂.pos.ne' h_contra;
       · have h_contra : ρ₂.M = 0 := by
           ext i j; simp_all [ Submodule.eq_top_iff' ] ;
-          convert congr(WithLp.ofLp $(h_top (WithLp.toLp 2 ( Pi.single j 1 )) ) i) using 1
-          simp
-          simp [ HermitianMat.lin ];
-          rfl
+          convert congr(WithLp.ofLp $(h_top (WithLp.toLp 2 ( Pi.single j 1 )) ) i) using 1 <;>
+            first | rfl | simp [HermitianMat.lin, Matrix.toLpLin_apply, -MState.mat_M]
         exact ρ₂.pos.ne' h_contra;
     have h_union : ∀ (U V : Submodule ℂ (EuclideanSpace ℂ d₂)), U ≠ ⊤ → V ≠ ⊤ → ∃ v : EuclideanSpace ℂ d₂, v ∉ U ∧ v ∉ V := by
       intros U V hU hV;
@@ -1292,8 +1276,10 @@ lemma ker_le_of_ker_kron_le_left (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSta
     have h_kronecker : ∀ (A : Matrix d₁ d₁ ℂ) (B : Matrix d₂ d₂ ℂ) (u : d₁ → ℂ) (v : d₂ → ℂ), (A.kronecker B).mulVec (fun p => u p.1 * v p.2) = fun p => (A.mulVec u) p.1 * (B.mulVec v) p.2 := by
       intro A B u v; ext ⟨ i, j ⟩ ; simp [ Matrix.mulVec, dotProduct, Finset.mul_sum, mul_comm, mul_left_comm ] ;
       exact Fintype.sum_prod_type_right fun x => A i x.1 * (B j x.2 * (u x.1 * v x.2));
-    convert congr_fun ( h_kronecker σ₁.1.mat σ₂.1.mat u v ) ( i, j ) using 1 ; simp
-    exact Or.inl ( by simpa [ Matrix.mulVec ] using congr(WithLp.ofLp $hu i) );
+    convert congr_fun (h_kronecker σ₁.1.mat σ₂.1.mat u v) (i, j) using 1
+    · rfl
+    · simp
+      exact Or.inl ( by simpa [Matrix.mulVec, MState.m, -MState.mat_M] using congr(WithLp.ofLp $hu i) );
   have hz' : z ∈ (ρ₁ ⊗ᴹ ρ₂ : HermitianMat (d₁ × d₂) ℂ).ker := by
     exact h hz;
   have hz'' : ∀ a b, (ρ₁.M.val.mulVec u) a * (ρ₂.M.val.mulVec v) b = 0 := by
@@ -1307,8 +1293,8 @@ lemma ker_le_of_ker_kron_le_left (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSta
     exact hz''.trans ( by simpa using congr(WithLp.ofLp $hz' ( a, b )) );
   ext a; specialize hz'' a; simp_all [ Matrix.mulVec, dotProduct ] ;
   contrapose! hv;
-  intro hv'; ext b; specialize hz'' b; simp_all
-  exact hz''.resolve_left ( by simpa [ Matrix.mulVec, dotProduct ] using hv )
+  intro hv'; ext b; specialize hz'' b; simp_all [-MState.mat_M]
+  simpa only [Matrix.mulVec, dotProduct, HermitianMat.mat_apply] using hz''
 
 
 --TODO: Generalize to arbitrary PSD matrices.
@@ -1328,10 +1314,8 @@ lemma ker_le_of_ker_kron_le_right (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSt
         have h_contra : ρ.M = 0 := by
           ext i j
           simp_all [ Submodule.eq_top_iff' ] ;
-          convert congr(WithLp.ofLp $(hρ_top ( EuclideanSpace.single j 1 ) ) i) using 1
-          simp
-          erw [ Matrix.toLpLin_apply ]
-          aesop
+          convert congr(WithLp.ofLp $(hρ_top (EuclideanSpace.single j 1)) i) using 1 <;>
+            first | rfl | simp [HermitianMat.lin, Matrix.toLpLin_apply, -MState.mat_M]
         exact ρ.pos.ne' h_contra;
       exact ⟨ h_ker_ne_top σ₁, h_ker_ne_top ρ₁ ⟩;
     have h_z : ∃ u : EuclideanSpace ℂ d₁, u ∉ σ₁.M.ker ∧ u ∉ ρ₁.M.ker := by
@@ -1364,9 +1348,10 @@ lemma ker_le_of_ker_kron_le_right (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSt
     ext ⟨ a, b ⟩
     specialize hz_mul a b
     simp_all [ dotProduct]
-    convert hz_mul using 1;
-    simp_all only [zero_eq_mul]
-    exact Or.inr ( by simpa [ Matrix.mulVec, dotProduct ] using congr(WithLp.ofLp $hv b) );
+    convert hz_mul using 1
+    · rfl
+    · simp_all only [zero_eq_mul]
+      exact Or.inr ( by simpa [ Matrix.mulVec, dotProduct ] using congr(WithLp.ofLp $hv b) );
   have hz' : z ∈ (ρ₁ ⊗ᴹ ρ₂).M.ker := by
     exact h hz;
   have hz'' : ∀ i j, (ρ₁.M.val.mulVec u) i * (ρ₂.M.val.mulVec v) j = 0 := by
@@ -1382,7 +1367,7 @@ lemma ker_le_of_ker_kron_le_right (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MSt
       · intro _ _
         simp only [MState.m, HermitianMat.mat_apply]
         ring_nf
-    exact hz''.symm.trans ( by simpa using congr(WithLp.ofLp $hz' ( i, j )) );
+    exact hz''.symm.trans (by simpa [MState.m, z, MState.prod, -MState.mat_M] using congr(WithLp.ofLp $hz' (i, j)))
   contrapose! hz'';
   obtain ⟨ i, hi ⟩ := Function.ne_iff.mp ( show ρ₁.M.val.mulVec u ≠ 0 from fun h => hu₃ <| congr(WithLp.toLp 2 $h))
   obtain ⟨ j, hj ⟩ := Function.ne_iff.mp ( show ρ₂.M.val.mulVec v ≠ 0 from fun h => hz'' <| congr(WithLp.toLp 2 $h))
@@ -1397,7 +1382,7 @@ lemma ker_prod_le_iff (ρ₁ σ₁ : MState d₁) (ρ₂ σ₂ : MState d₂) :
     (σ₁ ⊗ᴹ σ₂).M.ker ≤ (ρ₁ ⊗ᴹ ρ₂).M.ker ↔ σ₁.M.ker ≤ ρ₁.M.ker ∧ σ₂.M.ker ≤ ρ₂.M.ker := by
   constructor <;> intro h;
   · exact ⟨ ker_le_of_ker_kron_le_left ρ₁ σ₁ ρ₂ σ₂ h, ker_le_of_ker_kron_le_right ρ₁ σ₁ ρ₂ σ₂ h ⟩;
-  · convert ker_kron_le_of_le _ _ _ _ h.1 h.2 using 1
+  · convert ker_kron_le_of_le _ _ _ _ h.1 h.2 using 1 <;> rfl
 
 --TODO: Generalize to RCLike.
 omit [DecidableEq d₁] [DecidableEq d₂] in
@@ -1468,11 +1453,11 @@ def SandwichedRelRentropy (α : ℝ) (ρ σ : MState d) : ENNReal :=
   open Classical in
   if hα : 0 < α then
     if h : σ.M.ker ≤ ρ.M.ker
-    then (.ofNNReal ⟨if α = 1 then
+    then (.ofNNReal (NNReal.mk (if α = 1 then
         ⟪ρ.M, ρ.M.log - σ.M.log⟫
       else
-        ((ρ.M.conj (σ.M ^ ((1 - α)/(2 * α)) ).mat) ^ α).trace.log / (α - 1),
-      sandwichedRelRentropy_nonneg hα h⟩)
+        ((ρ.M.conj (σ.M ^ ((1 - α)/(2 * α)) ).mat) ^ α).trace.log / (α - 1))
+      (sandwichedRelRentropy_nonneg hα h)))
     else ⊤
   else 0
 
@@ -1767,7 +1752,7 @@ theorem sandwichedRelRentropy.continuousOn (ρ σ : MState d) :
 /-- Quantum relative entropy as `Tr[ρ (log ρ - log σ)]` when supports are contained. -/
 theorem qRelativeEnt_ker {ρ σ : MState d} (h : σ.M.ker ≤ ρ.M.ker) :
     𝐃(ρ‖σ).toEReal = ⟪ρ.M, ρ.M.log - σ.M.log⟫ := by
-  simp [qRelativeEnt, SandwichedRelRentropy, h, EReal.coe_nnreal_eq_coe_real]; norm_cast
+  simp [qRelativeEnt, SandwichedRelRentropy, h, EReal.coe_nnreal_eq_coe_real]
 
 open Classical in
 theorem qRelativeEnt_eq_neg_Sᵥₙ_add (ρ σ : MState d) :
@@ -1789,7 +1774,7 @@ theorem sandwichedRelRentropy_of_unique [Unique d] (ρ σ : MState d) :
     D̃_α(ρ‖σ) = 0 := by
   rcases Subsingleton.allEq ρ default
   rcases Subsingleton.allEq σ default
-  simp [SandwichedRelRentropy]; intro; rfl
+  simp [SandwichedRelRentropy]
 
 @[simp]
 theorem qRelEntropy_of_unique [Unique d] (ρ σ : MState d) :
@@ -1809,7 +1794,7 @@ theorem sandwichedRelRentropy_heq_congr
   obtain ⟨_, rfl⟩ := hσ
   simp [← MState.relabel_cast _ hd]
 
-@[gcongr]
+@[gcongr only]
 theorem sandwichedRelRentropy_congr {α : ℝ}
       {d₁ d₂ : Type u} [Fintype d₁] [DecidableEq d₁] [Fintype d₂] [DecidableEq d₂]
       {ρ₁ σ₁ : MState d₁} {ρ₂ σ₂ : MState d₂} (hd : d₁ = d₂)
@@ -1818,7 +1803,7 @@ theorem sandwichedRelRentropy_congr {α : ℝ}
   subst ρ₁ σ₁
   simp
 
-@[gcongr]
+@[gcongr only]
 theorem qRelEntropy_heq_congr {d₁ d₂ : Type u} [Fintype d₁] [DecidableEq d₁] [Fintype d₂] [DecidableEq d₂]
       {ρ₁ σ₁ : MState d₁} {ρ₂ σ₂ : MState d₂} (hd : d₁ = d₂) (hρ : ρ₁ ≍ ρ₂) (hσ : σ₁ ≍ σ₂) :
     𝐃(ρ₁‖σ₁) = 𝐃(ρ₂‖σ₂) := by
@@ -2004,7 +1989,7 @@ private lemma inner_cfc_approxLog_tendsto_bot (ρ x : MState d) (hx : ¬(x.M.ker
       have h_split_sum : ∑ i ∈ Finset.univ.filter (fun i => x.M.H.eigenvalues i = 0), eigenWeight ρ x i > 0 := by
         obtain ⟨ i, hi, hi' ⟩ := neg_ker_exists_eigenWeight_pos ρ x hx; exact lt_of_lt_of_le hi' ( Finset.single_le_sum ( fun i _ => eigenWeight_nonneg ρ x i ) ( by aesop ) ) ;
       simp only [neg_mul];
-      simpa only [ Finset.sum_neg_distrib, Finset.mul_sum _ _ _ ] using Filter.tendsto_neg_atTop_atBot.comp ( tendsto_natCast_atTop_atTop.atTop_mul_const h_split_sum );
+      simpa only [Function.comp_def, Finset.sum_neg_distrib, Finset.mul_sum _ _ _] using Filter.tendsto_neg_atTop_atBot.comp ( tendsto_natCast_atTop_atTop.atTop_mul_const h_split_sum );
     apply h_split_sum.congr'
     filter_upwards [ Filter.eventually_gt_atTop 0 ] with N hN
     refine Finset.sum_congr rfl fun i hi => ?_
@@ -2083,7 +2068,7 @@ theorem qRelativeEnt.lowerSemicontinuous (ρ : MState d) : LowerSemicontinuous f
     have h₂ := qRelativeEnt_lowerSemicontinuous_2 ρ x hx y hy
     filter_upwards [h₂] with x' hx'
     split_ifs with h₁ junk
-    · simpa [← EReal.coe_ennreal_lt_coe_ennreal_iff, h₁] using hx'
+    · simpa [← EReal.coe_ennreal_lt_coe_ennreal_iff, h₁, EReal.coe_nnreal_eq_coe_real] using hx'
     · simp at junk
     · exact hy
 
