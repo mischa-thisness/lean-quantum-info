@@ -38,12 +38,12 @@ noncomputable def Lemma6_σn (m : ℕ) (σf : MState (H i)) (σₘ : MState (H (
     rw [← pow_mul, ← spacePow_add, Nat.div_add_mod n m]
   )
 
-theorem Lemma6_σn_IsFree {σ₁ : MState (H i)} {σₘ : (m : ℕ) → MState (H (i ^ m))} (hσ₁_free : IsFree σ₁)
+theorem Lemma6_σn_IsFree {σ₁ : MState (H i)} {σₘ : (m : ℕ) → MState (H (i ^ m))} (hσ₁_free : σ₁ ∈ IsFree)
     (hσₘ : ∀ (m : ℕ), σₘ m ∈ IsFree) (m n : ℕ) : Lemma6_σn m σ₁ (σₘ m) n ∈ IsFree := by
   rw [Lemma6_σn, relabel_cast_isFree]
   · apply free_prod --pick a better name / alias for this
-    · exact (hσₘ m).npow (n / m)
-    · exact hσ₁_free.npow (n % m)
+    · exact FreeStateTheory.IsFree.npow (hσₘ m) (n / m)
+    · exact FreeStateTheory.IsFree.npow hσ₁_free (n % m)
   · rw [← pow_mul, ← spacePow_add, Nat.div_add_mod n m]
 
 /-- Lemma 6 from the paper.
@@ -174,7 +174,7 @@ private theorem Lemma6 {m : ℕ} (hm : 0 < m) (ρ σf : MState (H i)) (σₘ : M
   replace h_α : Filter.atTop.limsup (fun n ↦ —log β_ ε(ρ ⊗ᵣ^[n]‖{σn n}) / n) ≤ 𝐃(ρ ⊗ᵣ^[m]‖σₘ) / m := by
     refine ge_of_tendsto (x :=  (𝓝[>] 1)) ?_ (eventually_nhdsWithin_of_forall h_α)
     apply tendsto_nhdsWithin_of_tendsto_nhds
-    convert ContinuousAt.tendsto ?_ using 3
+    convert ContinuousAt.tendsto ?_ using 3 <;> try rfl
     have _ := ENNReal.continuous_div_const m (by positivity)
     have _ := (sandwichedRelRentropy.continuousOn (ρ ⊗ᵣ^[m]) σₘ).continuousAt (Ioi_mem_nhds zero_lt_one)
     fun_prop
@@ -250,7 +250,7 @@ theorem LemmaS2liminf {ε3 : Prob} {ε4 : ℝ≥0} (hε4 : 0 < ε4)
     · replace hf := le_trans hf hRinf
       replace hf := tsub_eq_zero_iff_le.mpr hf
       simp_all
-    apply Filter.IsCobounded.of_frequently_le (u := ⊤)
+    apply Filter.IsCobounded.of_frequently_le (l := ⊤)
     simp [Filter.frequently_atTop]
     intro n; use n
   apply Filter.isBoundedUnder_of
@@ -397,7 +397,6 @@ private theorem LemmaS3_sup {ε : Prob}
   --the (f n) / n term will go to zero.
   trans Filter.atTop.limsup fun n ↦ (—log β_ ε(ρ n‖{σ₂ n}) + f n) / n
   · refine Filter.limsup_le_limsup (.of_forall ?_)
-    dsimp
     intro x
     grw [LemmaS3_helper _ _ _ _ hσ]
   · apply le_of_eq
@@ -455,7 +454,8 @@ private lemma rexp_mul_smul_proj_lt_mul_sub_le_mul_sub {n : ℕ} {x : ℝ}
         HermitianMat.mat_sub, zero_mul, mul_zero, Matrix.trace_zero, RCLike.re_to_complex,
         Complex.zero_re, HermitianMat.mat_smul, Algebra.mul_smul_comm, trace_smul, Complex.real_smul,
         RCLike.mul_re, Complex.ofReal_re, RCLike.im_to_complex, Complex.ofReal_im, sub_zero]
-      positivity
+      rw [HermitianMat.inner_eq_re_trace] at hℰ
+      exact mul_nonneg hx.le hℰ
     · simp
   rw [HermMul.mul_eq_symmMul, HermitianMat.symmMul_of_commute (commute_aux n hℰσ hE)]
   dsimp
@@ -724,7 +724,7 @@ variable (i)
 private theorem σ₁_pos : (σ₁ i).m.PosDef :=
   (FreeStateTheory.free_fullRank i).choose_spec.left
 
-private theorem σ₁_isFree : IsFree (σ₁ i) :=
+private theorem σ₁_isFree : σ₁ i ∈ IsFree :=
   (FreeStateTheory.free_fullRank i).choose_spec.right
 
 private theorem mineig_pos : 0 < σ₁_mineig i := by
@@ -816,10 +816,10 @@ end σ₁_c_and_f
 variable (ρ : MState (H i)) (ε : Prob)
 variable (m : ℕ) (σ : (n : ℕ) → IsFree (i := i ^ n)) (n : ℕ)
 
-private theorem «σ̃_isFree» : IsFree («σ̃» m σ n) :=
+private theorem «σ̃_isFree» : «σ̃» m σ n ∈ IsFree :=
   Lemma6_σn_IsFree (σ₁_isFree i) (fun n ↦ (σ n).2) m n
 
-private theorem «σ⋆_free» : IsFree («σ⋆» ρ ε n) :=
+private theorem «σ⋆_free» : «σ⋆» ρ ε n ∈ IsFree :=
   haveI σ_max_exists (n : ℕ) := IsCompact_IsFree.exists_isMaxOn Set.Nonempty.of_subtype
       (f := fun σ ↦ β_ ε(ρ ⊗ᵣ^[n]‖{σ})) (hf := Continuous.continuousOn (by fun_prop))
   (σ_max_exists n).choose_spec.left
@@ -830,12 +830,12 @@ private theorem «σ⋆_max» :
       (f := fun σ ↦ β_ ε(ρ ⊗ᵣ^[n]‖{σ})) (hf := Continuous.continuousOn (by fun_prop))
   (σ_max_exists n).choose_spec.right
 
-private theorem σ'_free : IsFree (σ' ρ ε m σ n) := by
+private theorem σ'_free : σ' ρ ε m σ n ∈ IsFree := by
   -- by convexity of `IsFree` and that the three constituents are free
   unfold σ'
   apply IsFree.mix
-  · exact («σ̃_isFree» m σ n).mix («σ⋆_free» ρ ε n) _
-  · exact (σ₁_isFree i).npow n
+  · exact FreeStateTheory.IsFree.mix («σ̃_isFree» m σ n) («σ⋆_free» ρ ε n) _
+  · exact FreeStateTheory.IsFree.npow (σ₁_isFree i) n
 
 private theorem σ'_posdef : (σ' ρ ε m σ n).m.PosDef := by
   --because σ₁ is PosDef, so is σ₁⊗^[n], and so is any convex mixture.
@@ -878,7 +878,7 @@ private theorem σ''_tr_bounds : 1 ≤ (σ''_unnormalized ρ ε m σ n).trace �
     simp only [Function.comp_apply]
     rw [Equiv.sum_comp e (fun k ↦ Real.exp (f_map i n (Matrix.IsHermitian.eigenvalues _ k)))]
     gcongr
-    apply le_exp_f i n _
+    apply le_exp_f _ _ _
     exact (σ'_posdef ρ ε m σ n).eigenvalues_pos _
   · rw [← HermitianMat.sum_eigenvalues_eq_trace] at hσ' ⊢
     rw [← mul_one (Real.exp (σ₁_c i n)), ← hσ', Finset.mul_sum]
@@ -888,7 +888,7 @@ private theorem σ''_tr_bounds : 1 ≤ (σ''_unnormalized ρ ε m σ n).trace �
     rw [Equiv.sum_comp e (fun k ↦ Real.exp (f_map i n (Matrix.IsHermitian.eigenvalues _ k)))]
     gcongr
     · exact Finset.univ_nonempty
-    · apply exp_f_le i n _
+    · apply exp_f_le _ _ _
       exact (σ'_posdef ρ ε m σ n).eigenvalues_pos _
 
 end proofs
@@ -1101,7 +1101,7 @@ private theorem EquationS62
 
   have hlimsup_le (ε1 : Prob) (hε1 : 0 < (ε1 : ℝ) ∧ (ε1 : ℝ) < 1) :
       Filter.atTop.limsup (fun n ↦ —log β_ (1-ε1)(ℰ n (ρ ⊗ᵣ^[n])‖{σ'' ρ ε m σ n}) / n) ≤
-        ((R2 ρ σ).toNNReal + ⟨ε₀, hε₀.le⟩ : NNReal) := by --(S70)
+        ((R2 ρ σ).toNNReal + NNReal.mk ε₀ hε₀.le : NNReal) := by --(S70)
     rw [ENNReal.coe_add, ENNReal.coe_toNNReal hR2]
     unfold R2
     calc _ = Filter.atTop.limsup (fun n => —log
@@ -1166,7 +1166,6 @@ private theorem EquationS62
     · intro _ _ hxy; grind
     · exact hEComm ε2 n
     · grw [hR1R2, ← hε₀, add_zero]
-      exact hR2
   clear hEComm
 
   have Esum : E1 + E2 + E3 = 1 := by
@@ -1464,10 +1463,11 @@ private theorem EquationS62
         conv =>
           enter [1, 1, 1, 1]
           rw [mul_add, mul_add, add_mul, add_mul, trace_add, trace_add]
-        simp [← ENNReal.ofReal_coe_nnreal, NNReal.toReal]
+        simp only [← ENNReal.ofReal_coe_nnreal, NNReal.coe_mk]
         rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_div_of_pos (by simp [hn]), div_eq_inv_mul]
         rw [ENNReal.ofReal_le_ofReal_iff']
         · left
+          simp only [Complex.add_re]
           rw [mul_add, mul_add]
           apply add_le_add_three
           · rw [HermitianMat.inner_def]
@@ -1547,12 +1547,13 @@ private theorem EquationS62
       specialize hliminfP1 ⟨x, hx.le⟩ hx
       apply ENNReal.ofReal_mono at hliminfP1
       convert ← hliminfP1 using 1
-      dsimp
-      -- TODO: Lean 4.30 NNReal anonymous constructor coercion change
-      -- In v4.30, ⟨val, proof⟩ : NNReal elaborates as Subtype.mk, not NNReal.mk,
-      -- so rw [← ENNReal.ofReal_eq_coe_nnreal] fails to match the pattern.
-      -- Need to bridge ↑⟨val, h⟩ to ENNReal.ofReal val for map_liminf_of_continuousAt.
-      sorry
+      · -- TODO: Lean 4.30 NNReal anonymous constructor coercion change
+        -- In v4.30, ⟨val, proof⟩ : NNReal elaborates as Subtype.mk, not NNReal.mk,
+        -- so rw [← ENNReal.ofReal_eq_coe_nnreal] fails to match the pattern.
+        -- Need to bridge ↑⟨val, h⟩ to ENNReal.ofReal val for map_liminf_of_continuousAt.
+        sorry
+      · simp only [ENNReal.ofReal_sub 1 ε.zero_le_coe, ENNReal.coe_sub,
+          ENNReal.coe_one, Prob.ofNNReal_toNNReal, ENNReal.ofReal_one]
     · have hlimsupP2' ε2 (hε2 : 0 < ε2) :
           Filter.atTop.limsup (fun n ↦ ⟪P2 ε2 n, ℰ n (ρ ⊗ᵣ^[n])⟫) = 0 := by
         apply le_antisymm
@@ -1567,10 +1568,10 @@ private theorem EquationS62
               exact Or.inr (by norm_num)
           have hlimsupP2  ε2 (hε2 : 0 < ε2) (ε1 : Prob) (hε1 : 0 < (ε1 : ℝ) ∧ (ε1 : ℝ) < 1) := --(S77)
             LemmaS2limsup hε2 (fun n ↦ ℰ n (ρ ⊗ᵣ^[n])) (σ'' ρ ε m σ) (hlimsup_le ε1 hε1)
-          specialize hlimsupP2 ⟨ε2, hε2.le⟩ hε2 ⟨ε1, ⟨hε1.1.le, hε1.2.le⟩⟩ hε1
+          specialize hlimsupP2 (NNReal.mk ε2 hε2.le) hε2 ⟨ε1, ⟨hε1.1.le, hε1.2.le⟩⟩ hε1
           trans ε1
-          · convert hlimsupP2
-            simp only [Prob.coe_one_minus, sub_sub_cancel]
+          · simpa only [P2, NNReal.coe_add, NNReal.coe_mk,
+              ENNReal.coe_toNNReal_eq_toReal, Prob.coe_one_minus, sub_sub_cancel] using hlimsupP2
           · simp only [one_div, zero_add, inf_le_left, ε1]
         · apply Filter.le_limsup_of_frequently_le ?_ ?_
           · rw [Filter.frequently_atTop]
@@ -1592,7 +1593,6 @@ private theorem EquationS62
       convert ← hlimsupP2' using 1
       swap
       · simp
-      dsimp
       conv =>
         enter [2, 1, n]
         exact (ENNReal.ofReal_eq_coe_nnreal _).symm
@@ -1655,7 +1655,9 @@ private theorem EquationS62
           -- ... but then this needs to match up with the ε2 ...
           --Ahh, no, so actually this `g` is how we want to pick our `ε2` above!
           convert hliminf_g₁ using 3 with n
-          apply ENNReal.ofReal_eq_coe_nnreal
+          · exact ENNReal.ofReal_eq_coe_nnreal _
+          · simp only [ENNReal.ofReal_sub 1 ε.zero_le_coe, ENNReal.coe_sub,
+              ENNReal.coe_one, Prob.ofNNReal_toNNReal, ENNReal.ofReal_one]
         · conv =>
             enter [1, 1, n]
             rw [ENNReal.add_sub_add_eq_sub_right (by finiteness)]
@@ -1730,7 +1732,9 @@ private theorem Lemma7 (ρ : MState (H i)) {ε : Prob} (hε : 0 < ε ∧ ε < 1)
     · have : ε'.val < 1 := hε'₂.trans hε.2
       rcases ε' with ⟨ε', hε'₁, hε'₂⟩
       simp only [Prob.toNNReal, Prob.coe_one_minus, ENNReal.coe_eq_zero]
-      rw [Nonneg.mk_eq_zero]
+      intro hzero
+      have hzeroReal := congrArg (fun x : ℝ≥0 => (x : ℝ)) hzero
+      change 1 - ε' = 0 at hzeroReal
       linarith
 
   let ε₀ : ℝ := (R2 ρ σ - R1 ρ ε).toReal * (ε - ε') / (1 - ε)
@@ -1815,14 +1819,14 @@ private theorem Lemma7 (ρ : MState (H i)) {ε : Prob} (hε : 0 < ε ∧ ε < 1)
     rw [← Matrix.IsHermitian.spectrum_real_eq_range_eigenvalues]
     rw [← Matrix.IsHermitian.spectrum_real_eq_range_eigenvalues]
     rw [HermitianMat.val_eq_coe, HermitianMat.mat_smul]
-    rw [spectrum.smul_eq_smul _ _ (CFC.spectrum_nonempty ℝ _ ((σ₁ i) ⊗ᵣ^[n]).M.H)]
+    rw [spectrum.smul_eq_smul _ _ (ContinuousFunctionalCalculus.spectrum_nonempty ((σ₁ i) ⊗ᵣ^[n]).M.mat ((σ₁ i) ⊗ᵣ^[n]).M.H)]
     rw [Real.sInf_smul_of_nonneg (by norm_num)]
     simp [MState.mat_M, div_eq_inv_mul, sInf_spectrum_spacePow]
 
   have hdpos n : 0 < Fintype.card (spectrum ℝ (σ'' ρ ε m σ n).m) := by
     rw [Fintype.card_pos_iff, Set.nonempty_coe_sort]
-    apply IsSelfAdjoint.spectrum_nonempty
-    exact (σ'' ρ ε m σ n).M.H
+    exact ContinuousFunctionalCalculus.spectrum_nonempty (σ'' ρ ε m σ n).m
+      (σ'' ρ ε m σ n).M.H
 
   -- Eq. (S60)
   have qRel_ent_bound n : 𝐃(ρ ⊗ᵣ^[n]‖ℰ n (ρ ⊗ᵣ^[n])) ≤ ENNReal.ofReal (Real.log (n + 1)) := calc
@@ -1831,7 +1835,7 @@ private theorem Lemma7 (ρ : MState (H i)) {ε : Prob} (hε : 0 < ε ∧ ε < 1)
     _ ≤ ENNReal.ofReal (Real.log (n + 1)) := by
       grw [hdle n]
       · exact_mod_cast le_rfl
-      · simp [hdpos n]
+      · exact_mod_cast hdpos n
 
   -- Eq. (S61)
   have hliminf : Filter.atTop.liminf (fun n ↦ 𝐃(ρ ⊗ᵣ^[n]‖σ' ρ ε m σ n) / n) =
@@ -1924,7 +1928,7 @@ theorem Lemma7_gap (ρ : MState (H i)) {ε : Prob} (hε : 0 < ε ∧ ε < 1) {ε
   · exact (SteinsLemma.Lemma7 ρ hε σ h ε' hε').choose_spec
   · push_neg at h
     rw [tsub_eq_zero_of_le h.le]
-    exact zero_le _
+    exact zero_le
 
 end Lemma7
 
@@ -1975,7 +1979,8 @@ theorem GeneralizedQSteinsLemma {i : ι} (ρ : MState (H i)) {ε : Prob} (hε : 
             simp [Prob.coe_one_minus]; exact hε'.1)
         · right; exact ENNReal.sub_ne_top hσ₁_top
       suffices h : ∀ (m k : ℕ), R2 ρ (σₖ (m + k)) - R1 ρ ε ≤ (1 - ε')^k * (R2 ρ (σₖ m) - R1 ρ ε) by
-        convert h 0; simp
+        convert h 0 using 1 <;>
+          simp [σₖ, Prob.ofNNReal_toNNReal, ENNReal.ofReal_sub 1 ε'.zero_le_coe]
       intro m k; induction k generalizing m
       · simp [σₖ]
       rename_i k ih

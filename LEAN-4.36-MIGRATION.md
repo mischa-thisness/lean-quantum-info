@@ -1,10 +1,9 @@
-# Lean 4.36.0-rc1 migration — consumer checkpoint
+# Lean 4.36.0-rc1 migration — full library build
 
-All nine direct PhysProof consumer targets pass wrapper build54 (exit0,
-18,213 jobs). Pinching passes build52, and the full StatMech library passes
-build47. Full QuantumInfo and ClassicalInfo validation is still in progress:
-FreeState and HypothesisTesting are assigned to an isolated helper, followed
-by downstream resource-theory and Stein's lemma elaboration.
+All three registered libraries — `QuantumInfo ClassicalInfo StatMech` — pass
+wrapper build60 (exit0, 18,252 jobs). All nine direct PhysProof consumer targets
+also pass the explicit consumer check, build54 (exit0, 18,213 jobs). The full
+ClassicalInfo and StatMech target check passes build55 (exit0, 5,835 jobs).
 
 ## Provenance
 
@@ -53,9 +52,11 @@ dependency directory with `LEAN_NUM_THREADS=4`, `LAKE_NO_EMIT=1`, and
 
 These are incremental local elaboration/build results. They are neither an
 independent clean rebuild nor strict verified-kernel certification; existing
-admissions and the DPI axiom remain present. Full registered-library success
-has not yet been established. All failed attempts remain in the PhysProof
-worker receipt directory `META/lean436-quantuminfo-2026-10-23/`.
+admissions and the DPI axiom remain present. The full registered-library build
+includes resource theory and Stein's lemma. All failed attempts remain in the
+PhysProof worker receipt directory `META/lean436-quantuminfo-2026-10-23/`.
+Build60's tracked Lean sources and dependency pins were hashed before and after
+validation, with no changes during the build.
 
 ## Parallel work and source review
 
@@ -66,8 +67,16 @@ Signed helper commits were reviewed and merged preserving history:
 - `e573585dd61399f7c99920372e5b790a003fb600`: Relative entropy, 119 original
   declaration headers and two admissions preserved; full module passed.
 
-An independent source reviewer found no blocking findings in the migration
-through the consumer checkpoint, including all 19 Entanglement headers,
-24 Pinching headers and 34 DPI headers. FreeState and HypothesisTesting are
-frozen for the helper from exact base
-`e8d7ddfc3e673b7d538f46b2b0af9f35fdf63900` until their signed handoff.
+- `191725b7fe179a1f75c9524912cff02ca951de10`: FreeState and HypothesisTesting,
+  explicit set membership, matrix kernels, and real-valued subadditive limits;
+  both full modules passed and their signed history is retained.
+
+An independent source reviewer found no blocking findings through the complete
+migration. Entanglement's 19, Pinching's 24, DPI's 34, Relative's 119 and
+HypothesisTesting's 21 original declaration headers are preserved. FreeState's
+43 and Stein's lemma's 59 original declarations remain, with equivalent
+predicate-application to set-membership spelling changes. FreeState adds a
+private real-coercion helper; the regularized-resource definition retains the
+same real infimum. Stein's lemma retains its three original admissions in the
+same mathematical obligations. Constructor, real-part, spectrum/cardinality,
+limit and theorem-application repairs do not add assumptions or weaken claims.
