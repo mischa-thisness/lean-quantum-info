@@ -56,7 +56,7 @@ omit [DecidableEq n] in
 theorem smul_real (c : ℝ) : (c • A).IsHermitian := by
   convert hA.smul_im_zero (RCLike.ofReal_im c) using 1
   ext
-  simp only [smul_apply, smul_eq_mul, RCLike.real_smul_eq_coe_mul]
+  simp only [Matrix.smul_apply, smul_eq_mul, RCLike.real_smul_eq_coe_mul]
 
 def HermitianSubspace (n 𝕜 : Type*) [Fintype n] [RCLike 𝕜] : Submodule ℝ (Matrix n n 𝕜) where
   carrier := { A : Matrix n n 𝕜 | A.IsHermitian }
@@ -358,7 +358,7 @@ theorem mul_mul_conjTranspose_mono (C : Matrix m n 𝕜) :
     rw [Matrix.le_iff] at hAB ⊢
     have hDistrib : C * B * Cᴴ - C * A * Cᴴ = C * (B - A) * Cᴴ := by
       ext i j
-      simp only [sub_apply, mul_apply, conjTranspose_apply, RCLike.star_def, Finset.sum_mul,
+      simp only [Matrix.sub_apply, Matrix.mul_apply, conjTranspose_apply, RCLike.star_def, Finset.sum_mul,
         ←Finset.sum_sub_distrib, mul_sub_left_distrib, mul_sub_right_distrib]
     rw [hDistrib]
     exact mul_mul_conjTranspose_same hAB C
@@ -410,7 +410,7 @@ theorem le_smul_one_of_eigenvalues_iff (hA : A.IsHermitian) (c : ℝ) :
     simp only [Algebra.mul_smul_comm, mul_one, hU, Algebra.smul_mul_assoc, hU']
   have hc' : c • (1 : Matrix n n 𝕜) = diagonal (RCLike.ofReal ∘ fun _ : n ↦ c) := by
     ext i j
-    simp only [smul_apply, one_apply, smul_ite, RCLike.real_smul_eq_coe_mul, mul_one, smul_zero,
+    simp only [Matrix.smul_apply, Matrix.one_apply, smul_ite, RCLike.real_smul_eq_coe_mul, mul_one, smul_zero,
       diagonal, Function.comp_apply, of_apply]
   have hAST : A = U * diagonal (RCLike.ofReal ∘ hA.eigenvalues) * U.conjTranspose := by
     rw [hU]
@@ -448,7 +448,7 @@ theorem smul_one_le_of_eigenvalues_iff (hA : A.IsHermitian) (c : ℝ) :
     simp only [Algebra.mul_smul_comm, mul_one, hU, Algebra.smul_mul_assoc, hU']
   have hc' : c • (1 : Matrix n n 𝕜) = diagonal (RCLike.ofReal ∘ fun _ : n ↦ c) := by
     ext i j
-    simp only [smul_apply, one_apply, smul_ite, RCLike.real_smul_eq_coe_mul, mul_one, smul_zero,
+    simp only [Matrix.smul_apply, Matrix.one_apply, smul_ite, RCLike.real_smul_eq_coe_mul, mul_one, smul_zero,
       diagonal, Function.comp_apply, of_apply]
   have hAST : A = U * diagonal (RCLike.ofReal ∘ hA.eigenvalues) * U.conjTranspose := by
     rw [hU]
@@ -616,7 +616,7 @@ open scoped Kronecker in
 theorem trace_mul_kron_one_right {R : Type*} [Ring R]
     (M : Matrix (dA × dB) (dA × dB) R) (A : Matrix dA dA R) :
     (M * (A ⊗ₖ (1 : Matrix dB dB R))).trace = (M.traceRight * A).trace := by
-  simp [trace, mul_apply, kroneckerMap_apply, traceRight, one_apply,
+  simp [trace, Matrix.mul_apply, kroneckerMap_apply, traceRight, Matrix.one_apply,
     Fintype.sum_prod_type, Finset.sum_mul]
   exact Finset.sum_congr rfl fun _ _ => Finset.sum_comm
 
@@ -628,7 +628,7 @@ open scoped Kronecker in
 theorem trace_mul_one_kron_right {R : Type*} [Ring R]
     (M : Matrix (dA × dB) (dA × dB) R) (B : Matrix dB dB R) :
     (M * ((1 : Matrix dA dA R) ⊗ₖ B)).trace = (M.traceLeft * B).trace := by
-  simp [trace, mul_apply, kroneckerMap_apply, traceLeft, one_apply,
+  simp [trace, Matrix.mul_apply, kroneckerMap_apply, traceLeft, Matrix.one_apply,
     Fintype.sum_prod_type, Finset.sum_mul]
   rw [Finset.sum_comm]
   exact Finset.sum_congr rfl fun _ _ => Finset.sum_comm
@@ -857,7 +857,7 @@ theorem cfc_diagonal (g : d → ℝ) (f : ℝ → ℝ) :
         congr_arg (· x x) ·.exists_left_inv.choose_spec
       )⟩
     · simp
-    · simp [diagonal, ← Matrix.ext_iff, mul_apply]
+    · simp [diagonal, ← Matrix.ext_iff, Matrix.mul_apply]
       aesop
     · simp
     · simp [diagonal, funext_iff]
@@ -982,8 +982,8 @@ private lemma spectrum_prod_complex {d d₂ : Type*}
     have h_det_diag : Matrix.det (D ⊗ₖ E - x • 1) = ∏ i : d, ∏ j : d₂, (D i i * E j j - x) := by
       have h_det_diag : Matrix.det (D ⊗ₖ E - x • 1) = Matrix.det (Matrix.diagonal (fun p : d × d₂ => D p.1 p.1 * E p.2 p.2 - x)) := by
         congr with p q
-        simp_all only [ne_eq, kronecker, sub_apply,
-          kroneckerMap_apply, smul_apply, smul_eq_mul]
+        simp_all only [ne_eq, kronecker, Matrix.sub_apply,
+          kroneckerMap_apply, Matrix.smul_apply, smul_eq_mul]
         obtain ⟨fst, snd⟩ := p
         obtain ⟨fst_1, snd_1⟩ := q
         obtain ⟨left, rfl⟩ := hD

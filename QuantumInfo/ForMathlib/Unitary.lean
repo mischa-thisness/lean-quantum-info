@@ -62,8 +62,9 @@ variable {T : E →ₗ[𝕜] E}
 theorem conj_unitary_IsSymmetric (U : unitary (E →ₗ[𝕜] E)) (hT : T.IsSymmetric) :
     (U.val * T * star U.val).IsSymmetric := by
   intro i j
-  rw [mul_assoc, mul_apply, ← LinearMap.adjoint_inner_right]
-  rw [mul_apply, mul_apply, mul_apply, ← LinearMap.adjoint_inner_left U.val]
+  rw [mul_assoc, Module.End.mul_apply, ← LinearMap.adjoint_inner_right]
+  rw [Module.End.mul_apply, Module.End.mul_apply, Module.End.mul_apply,
+    ← LinearMap.adjoint_inner_left U.val]
   exact hT (star U.val <| i) (star U.val j)
 
 variable {n : ℕ} (hn : Module.finrank 𝕜 E = n)

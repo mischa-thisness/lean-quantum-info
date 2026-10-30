@@ -1117,7 +1117,9 @@ private lemma MState.assoc'_continuous :
   -- The reindex function is continuous because it is a composition of continuous functions (permutations).
   have h_reindex_cont : Continuous (fun ρ : HermitianMat (d₁ × d₂ × d₃) ℂ => ρ.reindex (Equiv.prodAssoc d₁ d₂ d₃).symm) := by
     apply continuous_induced_rng.mpr;
-    fun_prop (disch := norm_num);
+    exact continuous_matrix fun i j =>
+      HermitianMat.continuous_mat.matrix_elem
+        ((Equiv.prodAssoc d₁ d₂ d₃) i) ((Equiv.prodAssoc d₁ d₂ d₃) j)
   -- NOTE (4.31): the `_` placeholder leaves `DecidableEq ?m` stuck. Bind it first.
   have hM : Continuous (MState.M (d := d₁ × d₂ × d₃)) := Continuous_HermitianMat
   convert h_reindex_cont.comp hM using 2
