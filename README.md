@@ -1,14 +1,17 @@
 # Quantum Information in Lean (`lean-quantum-info`)
 
+[![Release](https://img.shields.io/github/v/release/mischa-thisness/lean-quantum-info?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info/releases)
+[![CI](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux-222222?style=flat-square)](#quick-start)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
+[![Local First](https://img.shields.io/badge/Cloud-Zero%20Cloud%20Local--First-16A34A?style=flat-square)](#configuration--security-model)
 [![Lean 4](https://img.shields.io/badge/Lean-v4.32.2-3B82F6?style=flat-square)](lean-toolchain)
 [![Mathlib](https://img.shields.io/badge/Mathlib-v4.32.2-2563EB?style=flat-square)](lake-manifest.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Zero Deps](https://img.shields.io/badge/MCP%20Runtime-Python%203.9%2B%20Stdlib-16A34A?style=flat-square)](mcp/lean_quantum_info_mcp.py)
 
 Finite-dimensional quantum information theory, classical information theory, and statistical mechanics formalized in **Lean 4** — maintained as the **PhysProof Lean `v4.32.2` compatibility fork** of [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo) with a **zero-dependency AI-native MCP, Streamable HTTP, REST, OpenAPI 3.1, and SSE server**.
 
-[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#security-model) · [Upstream Overview & Attribution](#quantum-information-in-lean-upstream-overview)
+[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#configuration--security-model) · [Upstream Overview](#quantum-information-in-lean-upstream-overview) · [Documentation](#documentation)
 
 Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 2024 Alex Meiburg).
 
@@ -86,6 +89,14 @@ python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|an
 
 - **4 Live Resources (`resources/read`):** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain` *(secrets automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `explore-quantum-info`, `discharge-sorry`, `epistemic-audit`.
+
+### What Your AI Agent Can Do (Example Prompts)
+
+- **Search & read exact Lean 4 theorem statements (Read):** *"Find every theorem about Strong Subadditivity or Data Processing Inequality and show me the exact signature and proof body of `SSA`."* → calls `lqi_search_declarations` and `lqi_read_module(declaration=...)`.
+- **Run a comment-aware epistemic audit (Read):** *"Audit the 45-module PhysProof transitive closure for any `sorry`, `admit`, custom `axiom`, `native_decide`, or `unsafe` declarations, and render its local import graph."* → calls `lqi_audit_sorrys_and_axioms(physproof_closure_only=true)` and `lqi_import_graph`.
+- **Preview & apply sandboxed proof edits (Write + Guardrail):** *"Generate a `dry_run` unified diff replacing a `sorry` in a target `.lean` file, apply it with an automatic backup, and type-check via `lake env lean`."* → calls `lqi_write_module(dry_run=true)` → `lqi_write_module(dry_run=false)` → `lqi_check_module` (strict repo sandbox blocks edits to `lean-toolchain`, `lakefile.lean`, `lake-manifest.json`, and `.git/`).
+- **Scaffold non-vacuous theorem stubs (Write + Guardrail):** *"Append a typed lemma stub for relative entropy monotonicity without weakening the statement."* → calls `lqi_append_theorem_stub` (rejects vacuous `True` / `1 = 1` stubs).
+- **Verify the 5-module PhysProof closure (Write/Build):** *"Run `lake build` on the PhysProof closure and report root vs cascade errors."* → calls `lqi_run_build(target="physproof_closure")`.
 
 ### Local REST API v1, OpenAPI 3.1 & Real-Time SSE
 
@@ -259,3 +270,19 @@ This repository is released under the MIT License, as found in the [LICENSE](./L
 }
 ```
 or cite [the report](https://arxiv.org/abs/2510.08672) for the Stein's Lemma work in particular. Thanks to all upstream contributors, especially Alex Meiburg, Leonardo Lessa, and Rodolfo Soldati.
+
+---
+
+## Documentation
+
+- [mcp/README.md](mcp/README.md) — MCP stdio & Streamable HTTP setup, 10 tools, 4 resources, 3 prompts, REST/SSE API, and sandbox guardrails.
+- [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous theorem-proving agents.
+- [AGENTS.md](AGENTS.md) — Developer & coding-agent quick workspace context.
+- [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md) — Drop-in portable AI agent skill.
+- [DOC.md](DOC.md) — Comprehensive mathematical and Lean 4 definition reference.
+- [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) — Lean `v4.30` → `v4.31` → `v4.32.2` migration notes and fix patterns.
+- [TODO.md](TODO.md) — Theorem checklist mapped against Mark Wilde's *Quantum Information Theory*.
+- [mcp/config.example.json](mcp/config.example.json) — Optional `~/.config/lean-quantum-info/config.json` template.
+- [SECURITY.md](SECURITY.md) — Security and epistemic soundness policy.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and verification checklist.
+- [LICENSE](LICENSE) — MIT License.
