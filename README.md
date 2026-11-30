@@ -273,6 +273,16 @@ or cite [the report](https://arxiv.org/abs/2510.08672) for the Stein's Lemma wor
 
 ---
 
+## AI Authorship & Provenance
+
+This repository reflects three clearly separated layers of provenance:
+
+- **Upstream Library:** Originally authored by Alex Meiburg ([`Timeroot/Lean-QuantumInfo`](https://github.com/Timeroot/Lean-QuantumInfo)) and upstream contributors under the MIT License. All existing `.lean` files, `lakefile.lean`, `lake-manifest.json`, and `lean-toolchain` remain preserved verbatim.
+- **Lean `v4.31.0` → `v4.32.2` Compatibility Migration (August 2026):** Executed during the multi-agent [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early) campaign (specifically during the **Claude Fable 5** and **Claude Opus 5 (1M context)** era of August 2026).
+- **AI-Native MCP / REST / OpenAPI / SSE Server, Skill, CI & Documentation:** Generated and built by **Gemini 4 Neon (Extra High / XHigh reasoning effort)** in **Google Antigravity**, under the direction and review of Mischa.
+
+---
+
 ## Documentation
 
 - [mcp/README.md](mcp/README.md) — MCP stdio & Streamable HTTP setup, 10 tools, 4 resources, 3 prompts, REST/SSE API, and sandbox guardrails.
