@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mcp-and-repo-checks:
+    name: MCP Self-Test, HTTP Smoke, Integrity & Hygiene
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Python syntax check
+        run: python3 -m py_compile mcp/lean_quantum_info_mcp.py
+
+      - name: Run isolated MCP self-test (zero mutation)
+        run: python3 mcp/lean_quantum_info_mcp.py --self-test
+
+      - name: Verify --print-config outputs valid JSON for all clients
+        run: |
+          for client in http stdio claude cursor antigravity codex vscode; do
+            python3 mcp/lean_quantum_info_mcp.py --print-config "$client" | python3 -m json.tool > /dev/null
+          done
+
+      - name: Live Streamable HTTP / REST / SSE / Security smoke test
+        run: |
+          python3 - <<'PY'
+          import http.client, json, subprocess, sys, time
+
+          proc = subprocess.Popen(
+              [sys.executable, "mcp/lean_quantum_info_mcp.py", "--http", "--port", "18438"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+          )
+          try:
+              ready = False
+              for _ in range(40):
+                  try:
+                      c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=1.0)
+                      c.request("GET", "/.well-known/agent.json")
+                      r = c.getresponse()
+                      if r.status == 200:
+                          ready = True
+                          body = r.read().decode("utf-8")
+                          assert json.loads(body)["name"] == "Lean-QuantumInfo"
+                          assert r.getheader("Cache-Control") == "no-store"
+                          c.close()
+                          break
+                      c.close()
+                  except Exception:
+                      time.sleep(0.15)
+              assert ready, "HTTP MCP server failed to start"
+
+              def req(method, path, body=None, headers=None):
+                  c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=5.0)
+                  hdrs = dict(headers or {})
+                  data = None
+                  if body is not None:
+                      data = json.dumps(body).encode("utf-8")
+                      hdrs.setdefault("Content-Type", "application/json")
+                  c.request(method, path, body=data, headers=hdrs)
+                  r = c.getresponse()
+                  txt = r.read().decode("utf-8")
+                  hdr = {k.lower(): v for k, v in r.getheaders()}
+                  c.close()
+                  return r.status, hdr, txt
+
+              # OpenAPI 3.1
+              st, _, txt = req("GET", "/openapi.json")
+              assert st == 200 and json.loads(txt)["openapi"] == "3.1.0"
+
+              # REST status
+              st, _, txt = req("GET", "/api/v1/status")
+              ov = json.loads(txt)
+              assert st == 200 and ov["ok"] is True and ov["toolchain"] == "leanprover/lean4:v4.32.2"
+
+              # Streamable HTTP MCP initialize + tools/list
+              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}})
+              assert st == 200 and json.loads(txt)["result"]["protocolVersion"] == "2026-01-26"
+
+              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+              assert st == 200 and len(json.loads(txt)["result"]["tools"]) == 10
+
+              # Live SSE
+              st, hdr, txt = req("GET", "/api/v1/events?once=1")
+              assert st == 200 and "text/event-stream" in hdr.get("content-type", "") and "event: connected" in txt
+
+              # CSRF Origin block
+              st, _, _ = req("GET", "/api/v1/status", headers={"Origin": "https://example.invalid"})
+              assert st == 403
+
+              print("Live HTTP smoke test PASSED")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=5)
+          PY
+
+      - name: Lean repository integrity & zero-PII hygiene scan
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          root = pathlib.Path(".")
+          assert (root / "lean-toolchain").read_text(encoding="utf-8").strip() == "leanprover/lean4:v4.32.2"
+          assert (root / "lakefile.lean").exists()
+          manifest = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+          assert manifest.get("name") == "quantumInfo"
+          assert "Alex Meiburg" in (root / "LICENSE").read_text(encoding="utf-8")
+
+          # Check zero hardcoded user home paths or secret token patterns in tracked files
+          patterns = [
+              ("hardcoded_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+\\)")),
+              ("secret_token_prefix", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|ops_[A-Za-z0-9]{20,})\b")),
+              ("tailscale_ts_net", re.compile(r"\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b", re.I)),
+          ]
+          leaks = []
+          for p in sorted(root.rglob("*")):
+              if ".git" in p.parts or ".lake" in p.parts or not p.is_file() or p.name == ".DS_Store":
+                  continue
+              if p.as_posix() == ".github/workflows/ci.yml":
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="replace")
+              for label, rx in patterns:
+                  for m in rx.finditer(txt):
+                      leaks.append(f"{label}: {p.as_posix()} -> {m.group(0)}")
+          if leaks:
+              print("PII/Secret check FAILED:")
+              for lk in leaks:
+                  print(" ", lk)
+              sys.exit(1)
+          print("Integrity & hygiene checks PASSED")
+          PY

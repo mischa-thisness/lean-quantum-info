@@ -1,0 +1,3014 @@
+#!/usr/bin/env python3
+"""
+lean_quantum_info_mcp.py — AI-Native Zero-Dependency MCP, Streamable HTTP, REST, OpenAPI 3.1 & SSE Server
+for Lean-QuantumInfo (PhysProof Lean 4.32.2 compatibility fork).
+
+Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows, and Linux:
+  1. Stdio MCP (default): JSON-RPC 2.0 over stdin/stdout (proxies to LQI_MCP_URL if set, else runs directly).
+  2. Streamable HTTP MCP + REST API v1 + OpenAPI 3.1 + Live SSE (--http --port 18438):
+     - POST /mcp                  Streamable HTTP MCP JSON-RPC 2.0 (2024-11-05 .. 2026-01-26)
+     - GET  /.well-known/agent.json  Machine-readable agent discovery manifest
+     - GET  /openapi.json         OpenAPI 3.1.0 specification
+     - GET  /api/v1/*             Read-only inspection endpoints + Live SSE (/api/v1/events)
+     - POST /api/v1/*             Lean verification, safe write, theorem stub, build & generic tool endpoints
+  3. Config generator (--print-config [http|stdio|claude|cursor|antigravity|codex|vscode]).
+  4. Isolated verification (--self-test): tests all read tools against the repo and all write/security/HTTP
+     paths inside an ephemeral temp workspace without mutating any real repository files or user config.
+
+Usage:
+  python3 mcp/lean_quantum_info_mcp.py                                # Start stdio MCP server
+  python3 mcp/lean_quantum_info_mcp.py --http --port 18438            # Start Streamable HTTP + REST + SSE
+  python3 mcp/lean_quantum_info_mcp.py --print-config http            # Print MCP client JSON snippet
+  python3 mcp/lean_quantum_info_mcp.py --self-test                    # Run isolated end-to-end self-test
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import hmac
+import http.client
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+SERVER_NAME = "lean-quantum-info-mcp"
+SERVER_VERSION = "1.0.0"
+DEFAULT_PORT = 18438
+DEFAULT_HOST = "127.0.0.1"
+MAX_BODY_BYTES = 4 * 1024 * 1024
+SUPPORTED_PROTOCOLS = {
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-01-26",
+}
+
+PHYSPROOF_CLOSURE_ROOTS = [
+    "QuantumInfo.Finite.MState",
+    "QuantumInfo.Finite.CPTPMap.Bundled",
+    "QuantumInfo.Finite.CPTPMap.CPTP",
+    "QuantumInfo.Finite.Entropy.VonNeumann",
+    "QuantumInfo.Finite.Entropy.SSA",
+]
+
+PROTECTED_WRITE_FILES = {
+    "lakefile.lean",
+    "lakefile.toml",
+    "lake-manifest.json",
+    "lean-toolchain",
+    ".gitignore",
+    "license",
+}
+
+TOP_LIBRARIES = ("QuantumInfo", "ClassicalInfo", "StatMech")
+
+DECL_KINDS = (
+    "theorem",
+    "lemma",
+    "def",
+    "irreducible_def",
+    "structure",
+    "class",
+    "instance",
+    "abbrev",
+    "axiom",
+    "inductive",
+    "opaque",
+)
+
+DECL_LINE_RX = re.compile(
+    r"^(?:@\[[^\]]+\]\s+)*"
+    r"(?P<mods>(?:(?:private|protected|noncomputable|partial|unsafe|local|scoped|nonrec)\s+)*)"
+    r"(?P<kind>theorem|lemma|def|irreducible_def|structure|class|instance|abbrev|axiom|inductive|opaque)\b"
+    r"(?:\s+(?P<name>[^\s:(\{\[«»]+|«[^»]+»))?"
+)
+
+IMPORT_LINE_RX = re.compile(r"^\s*import\s+([A-Za-z0-9_.'`]+)")
+NAMESPACE_RX = re.compile(r"^\s*namespace\s+([A-Za-z0-9_.'`]+)")
+SECTION_RX = re.compile(r"^\s*section(?:\s+([A-Za-z0-9_.'`]+))?\s*$")
+END_RX = re.compile(r"^\s*end(?:\s+([A-Za-z0-9_.'`]+))?\s*$")
+LEAN_DIAG_RX = re.compile(
+    r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|info|information):\s*(?P<message>.*)$"
+)
+SAFE_TARGET_RX = re.compile(r"^[A-Za-z0-9_.\-/: ]+$")
+SAFE_LEAN_FLAG_RX = re.compile(r"^(?:-D[A-Za-z0-9_.]+=(?:true|false|\d+)|--json|--tstack=\d+)$")
+VALID_LEAN_IDENT_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
+
+TRIVIAL_STATEMENTS_NORM = {
+    "true",
+    "1=1",
+    "0=0",
+    "true∧true",
+    "true∨false",
+    "false→false",
+    "∀x,x=x",
+    "∀(x:_),x=x",
+}
+
+SECRET_KEY_SUBSTRINGS = ("token", "secret", "password", "passwd", "api_key", "apikey", "credential")
+
+
+# ---------------------------------------------------------------------------
+# Configuration, Security & Path Sandbox Helpers
+# ---------------------------------------------------------------------------
+
+def default_repo_root() -> Path:
+    env_root = os.environ.get("LQI_REPO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+def default_config_path() -> Path:
+    env_cfg = os.environ.get("LQI_CONFIG_PATH", "").strip()
+    if env_cfg:
+        return Path(env_cfg).expanduser()
+    return Path.home() / ".config" / "lean-quantum-info" / "config.json"
+
+
+def _parse_bool(val: Any, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
+def load_runtime_config(
+    config_path: Optional[Path] = None,
+    overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    cfg_file = config_path if config_path is not None else default_config_path()
+    data: Dict[str, Any] = {}
+    try:
+        if cfg_file.exists():
+            parsed = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                data.update(parsed)
+    except Exception:
+        pass
+
+    repo = data.get("repo_root") or str(default_repo_root())
+    if os.environ.get("LQI_REPO_ROOT", "").strip():
+        repo = os.environ["LQI_REPO_ROOT"].strip()
+
+    mcp_enabled = _parse_bool(data.get("agent_mcp_enabled", True), True)
+    if "LQI_MCP_ENABLED" in os.environ:
+        mcp_enabled = _parse_bool(os.environ["LQI_MCP_ENABLED"], mcp_enabled)
+
+    allow_writes = _parse_bool(data.get("agent_allow_writes", True), True)
+    if "LQI_ALLOW_WRITES" in os.environ:
+        allow_writes = _parse_bool(os.environ["LQI_ALLOW_WRITES"], allow_writes)
+
+    token = str(data.get("agent_remote_token", "") or "").strip()
+    if "LQI_MCP_TOKEN" in os.environ:
+        token = os.environ["LQI_MCP_TOKEN"].strip()
+
+    timeout_s = 120
+    try:
+        timeout_s = max(5, min(1800, int(data.get("lake_timeout_seconds", 120))))
+    except Exception:
+        timeout_s = 120
+
+    resolved: Dict[str, Any] = {
+        "repo_root": str(Path(repo).expanduser().resolve()),
+        "config_path": str(cfg_file),
+        "agent_mcp_enabled": mcp_enabled,
+        "agent_allow_writes": allow_writes,
+        "agent_remote_token": token,
+        "lake_timeout_seconds": timeout_s,
+    }
+    if overrides:
+        for k, v in overrides.items():
+            if v is not None:
+                resolved[k] = v
+    resolved["repo_root"] = str(Path(resolved["repo_root"]).expanduser().resolve())
+    return resolved
+
+
+def redact_secrets(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(sub in kl for sub in SECRET_KEY_SUBSTRINGS):
+                out[k] = "***REDACTED***" if v else ""
+            else:
+                out[k] = redact_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [redact_secrets(x) for x in obj]
+    return obj
+
+
+def _is_relative_to(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def module_name_from_rel(rel_posix: str) -> str:
+    p = rel_posix.replace("\\", "/")
+    if p.endswith(".lean"):
+        p = p[:-5]
+    return p.replace("/", ".")
+
+
+def resolve_repo_path(
+    repo_root: Path,
+    raw_ref: str,
+    *,
+    require_lean: bool = True,
+    for_write: bool = False,
+) -> Tuple[Optional[Path], Optional[str], Optional[str]]:
+    """
+    Resolve a Lean module name or repo-relative path strictly inside repo_root.
+    Returns (resolved_path, rel_posix, error_code).
+    """
+    ref = str(raw_ref or "").strip()
+    if not ref:
+        return None, None, "empty_path"
+    if "\x00" in ref or "\n" in ref or "\r" in ref:
+        return None, None, "invalid_path_characters"
+
+    # Reject absolute paths, drive letters, UNC paths, tilde home paths
+    if ref.startswith(("/", "\\", "~")) or ":" in ref:
+        return None, None, "absolute_path_forbidden"
+
+    norm = ref.replace("\\", "/")
+    # Allow Lean dot module syntax like QuantumInfo.Finite.MState
+    if "/" not in norm and not norm.endswith(".lean"):
+        if norm.startswith(".") or norm.endswith(".") or ".." in norm:
+            return None, None, "path_traversal_forbidden"
+        norm = norm.replace(".", "/") + ".lean"
+
+    parts = [p for p in norm.split("/") if p != ""]
+    if not parts:
+        return None, None, "empty_path"
+    if any(p in (".", "..") for p in parts):
+        return None, None, "path_traversal_forbidden"
+    if any(p.lower() in (".git", ".lake", ".lqi-mcp-backups") for p in parts):
+        return None, None, "protected_directory_forbidden"
+
+    rel_posix = "/".join(parts)
+    if require_lean and not rel_posix.endswith(".lean"):
+        return None, None, "lean_extension_required"
+
+    if for_write and rel_posix.lower() in PROTECTED_WRITE_FILES:
+        return None, None, "protected_file_forbidden"
+
+    root_resolved = repo_root.resolve()
+    candidate = root_resolved.joinpath(*parts)
+
+    # Check both existing/resolved target and every existing ancestor against symlink escapes
+    check_node = candidate
+    while not check_node.exists() and check_node != check_node.parent:
+        check_node = check_node.parent
+    if not _is_relative_to(check_node.resolve(), root_resolved):
+        return None, None, "symlink_escape_forbidden"
+
+    resolved_target = candidate.resolve(strict=False)
+    if not _is_relative_to(resolved_target, root_resolved):
+        return None, None, "path_escape_forbidden"
+
+    return resolved_target, rel_posix, None
+
+
+# ---------------------------------------------------------------------------
+# Comment-Aware Lean 4 Parser & Repository Analyzer
+# ---------------------------------------------------------------------------
+
+def strip_lean_comments_and_strings(src: str) -> str:
+    """
+    Strip Lean 4 `--` comments, nested `/- ... -/` block comments, and `"..."` strings
+    while replacing them with spaces and preserving exact newline offsets (1:1 line map).
+    """
+    out: List[str] = []
+    i = 0
+    n = len(src)
+    depth = 0
+    in_str = False
+
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "/" and nxt == "-":
+                depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif in_str:
+            if ch == "\\" and i + 1 < n:
+                out.append(" \n" if nxt == "\n" else "  ")
+                i += 2
+            elif ch == '"':
+                in_str = False
+                out.append(" ")
+                i += 1
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        else:
+            if ch == "-" and nxt == "-":
+                while i < n and src[i] != "\n":
+                    out.append(" ")
+                    i += 1
+            elif ch == "/" and nxt == "-":
+                depth = 1
+                out.append("  ")
+                i += 2
+            elif ch == '"':
+                in_str = True
+                out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+
+    return "".join(out)
+
+
+def _extract_leading_docstring(raw_lines: List[str], decl_idx_0: int) -> str:
+    """Walk backwards above decl_idx_0 (skipping @[...] / blank lines / set_option) to capture `/-- ... -/`."""
+    j = decl_idx_0 - 1
+    while j >= 0:
+        s = raw_lines[j].strip()
+        if (
+            not s
+            or s.startswith("@[")
+            or s.startswith("--")
+            or s.startswith("set_option ")
+            or s.startswith("variable ")
+            or s.startswith("open ")
+        ):
+            j -= 1
+            continue
+        break
+    if j < 0 or not raw_lines[j].rstrip().endswith("-/"):
+        return ""
+    end_j = j
+    while j >= 0:
+        if "/--" in raw_lines[j]:
+            snippet = "\n".join(raw_lines[j : end_j + 1]).strip()
+            snippet = re.sub(r"^/--\s*", "", snippet)
+            snippet = re.sub(r"\s*-/$", "", snippet)
+            return snippet.strip()
+        if "/-" in raw_lines[j] and "/--" not in raw_lines[j]:
+            return ""
+        j -= 1
+    return ""
+
+
+def _extract_signature(raw_lines: List[str], start_idx_0: int, end_idx_0: int) -> str:
+    buf: List[str] = []
+    for k in range(start_idx_0, min(end_idx_0 + 1, start_idx_0 + 8)):
+        line = raw_lines[k].rstrip()
+        if ":=" in line:
+            head = line.split(":=", 1)[0].rstrip()
+            if head:
+                buf.append(head)
+            break
+        if re.search(r"\bwhere\s*$", line):
+            buf.append(line)
+            break
+        buf.append(line)
+    sig = " ".join(s.strip() for s in buf if s.strip())
+    if len(sig) > 320:
+        sig = sig[:317] + "..."
+    return sig
+
+
+def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
+    rel_posix = path.resolve().relative_to(repo_root.resolve()).as_posix()
+    mod_name = module_name_from_rel(rel_posix)
+    top_lib = rel_posix.split("/", 1)[0].replace(".lean", "")
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    raw_lines = raw_text.splitlines()
+    clean_text = strip_lean_comments_and_strings(raw_text)
+    clean_lines = clean_text.splitlines()
+
+    imports: List[str] = []
+    decls: List[Dict[str, Any]] = []
+    scope_stack: List[Tuple[str, List[str]]] = []
+
+    for idx, cline in enumerate(clean_lines):
+        # Skip indented lines for top-level constructs
+        stripped = cline.strip()
+        if not stripped:
+            continue
+
+        if not cline[:1].isspace():
+            im = IMPORT_LINE_RX.match(cline)
+            if im:
+                imports.append(im.group(1))
+                continue
+
+            nm = NAMESPACE_RX.match(cline)
+            if nm:
+                parts = [p for p in nm.group(1).split(".") if p]
+                scope_stack.append(("namespace", parts))
+                continue
+
+            sm = SECTION_RX.match(cline)
+            if sm:
+                sec_name = sm.group(1)
+                scope_stack.append(("section", [sec_name] if sec_name else []))
+                continue
+
+            em = END_RX.match(cline)
+            if em:
+                target_end = em.group(1)
+                if not target_end:
+                    if scope_stack:
+                        scope_stack.pop()
+                else:
+                    end_parts = [p for p in target_end.split(".") if p]
+                    # Pop matching scope entry from top of stack
+                    for rev_i in range(len(scope_stack) - 1, -1, -1):
+                        kind_s, segs = scope_stack[rev_i]
+                        if segs == end_parts or (segs and segs[-len(end_parts):] == end_parts):
+                            scope_stack.pop(rev_i)
+                            break
+                continue
+
+            dm = DECL_LINE_RX.match(cline)
+            if dm:
+                kind = dm.group("kind")
+                mods = [m for m in (dm.group("mods") or "").split() if m]
+                raw_name = (dm.group("name") or "").strip()
+                if not raw_name or raw_name.startswith((":", "(", "[", "{", "|")):
+                    raw_name = "<anonymous>"
+
+                active_ns: List[str] = []
+                for sc_kind, sc_parts in scope_stack:
+                    if sc_kind == "namespace":
+                        active_ns.extend(sc_parts)
+                ns_str = ".".join(active_ns)
+
+                if raw_name == "<anonymous>":
+                    full_name = f"{ns_str}.<anonymous>" if ns_str else "<anonymous>"
+                elif raw_name.startswith("_root_."):
+                    full_name = raw_name[len("_root_.") :]
+                elif ns_str:
+                    full_name = f"{ns_str}.{raw_name}"
+                else:
+                    full_name = raw_name
+
+                decls.append(
+                    {
+                        "name": raw_name,
+                        "full_name": full_name,
+                        "namespace": ns_str,
+                        "kind": kind,
+                        "modifiers": mods,
+                        "module": mod_name,
+                        "path": rel_posix,
+                        "line": idx + 1,
+                        "end_line": len(raw_lines),
+                        "signature": "",
+                        "has_sorry": False,
+                        "doc": _extract_leading_docstring(raw_lines, idx),
+                    }
+                )
+
+    # Compute end_line, signature, and per-declaration sorry flag
+    sorry_rx = re.compile(r"\b(?:sorry|admit)\b")
+    for i, d in enumerate(decls):
+        start_0 = d["line"] - 1
+        end_0 = (decls[i + 1]["line"] - 2) if (i + 1 < len(decls)) else (len(raw_lines) - 1)
+        # Trim trailing blank/comment-only lines from declaration span
+        while end_0 > start_0 and not clean_lines[end_0].strip():
+            end_0 -= 1
+        d["end_line"] = end_0 + 1
+        d["signature"] = _extract_signature(raw_lines, start_0, end_0)
+        body_clean = "\n".join(clean_lines[start_0 : end_0 + 1])
+        d["has_sorry"] = bool(sorry_rx.search(body_clean))
+
+    # Epistemic audit scan on comment-stripped text
+    audit_findings: List[Dict[str, Any]] = []
+
+    def enclosing_decl_name(line_1: int) -> Optional[str]:
+        found_name: Optional[str] = None
+        for d in decls:
+            if d["line"] <= line_1 <= d["end_line"]:
+                found_name = d["full_name"]
+        return found_name
+
+    patterns = [
+        ("sorry", "warning", re.compile(r"\bsorry\b")),
+        ("admit", "warning", re.compile(r"\badmit\b")),
+        ("axiom", "high", re.compile(r"^(?:(?:private|protected|local|scoped)\s+)*axiom\b")),
+        ("sorryAx", "critical", re.compile(r"\bsorryAx\b")),
+        ("native_decide", "high", re.compile(r"\bnative_decide\b")),
+        (
+            "unsafe_decl",
+            "high",
+            re.compile(r"^(?:(?:private|protected|noncomputable|partial|local|scoped)\s+)*unsafe\b"),
+        ),
+        ("implemented_by", "high", re.compile(r"\bimplemented_by\b")),
+        ("extern", "high", re.compile(r"@\[[^\]]*\bextern\b")),
+        (
+            "opaque",
+            "info",
+            re.compile(r"^(?:(?:private|protected|noncomputable|local|scoped)\s+)*opaque\b"),
+        ),
+        (
+            "kernel_bypass_option",
+            "critical",
+            re.compile(r"\bset_option\s+(?:debug\.skipKernelTC|warn\.sorry\s+false)\b"),
+        ),
+    ]
+
+    for idx, cline in enumerate(clean_lines):
+        if not cline.strip():
+            continue
+        raw_snippet = raw_lines[idx].strip()
+        if len(raw_snippet) > 160:
+            raw_snippet = raw_snippet[:157] + "..."
+        for cat, sev, rx in patterns:
+            matches = rx.findall(cline)
+            if matches:
+                audit_findings.append(
+                    {
+                        "category": cat,
+                        "severity": sev,
+                        "module": mod_name,
+                        "path": rel_posix,
+                        "line": idx + 1,
+                        "occurrences": len(matches),
+                        "declaration": enclosing_decl_name(idx + 1),
+                        "snippet": raw_snippet,
+                    }
+                )
+
+    counts_by_kind: Dict[str, int] = {}
+    for d in decls:
+        k = d["kind"]
+        counts_by_kind[k] = counts_by_kind.get(k, 0) + 1
+
+    sorry_count = sum(1 for f in audit_findings if f["category"] in ("sorry", "admit"))
+    axiom_count = sum(1 for f in audit_findings if f["category"] == "axiom")
+
+    return {
+        "module": mod_name,
+        "path": rel_posix,
+        "library": top_lib,
+        "lines": len(raw_lines),
+        "imports": imports,
+        "declarations": decls,
+        "declaration_count": len(decls),
+        "counts_by_kind": counts_by_kind,
+        "sorry_count": sorry_count,
+        "axiom_count": axiom_count,
+        "audit_findings": audit_findings,
+    }
+
+
+def list_lean_files(repo_root: Path) -> List[Path]:
+    root = repo_root.resolve()
+    files: List[Path] = []
+    for p in sorted(root.rglob("*.lean")):
+        rel_parts = p.relative_to(root).parts
+        if any(part in (".git", ".lake", ".lqi-mcp-backups", "build", "lake-packages") for part in rel_parts):
+            continue
+        if p.name == "lakefile.lean" and len(rel_parts) == 1:
+            continue
+        files.append(p)
+    return files
+
+
+def scan_repository(repo_root: Path) -> Dict[str, Any]:
+    """Parse all Lean modules in repo_root and compute import graph + PhysProof closure."""
+    files = list_lean_files(repo_root)
+    modules: Dict[str, Dict[str, Any]] = {}
+    for f in files:
+        parsed = parse_lean_file(f, repo_root)
+        modules[parsed["module"]] = parsed
+
+    local_mod_set = set(modules.keys())
+    imports_local: Dict[str, List[str]] = {}
+    imports_external: Dict[str, List[str]] = {}
+    imported_by: Dict[str, List[str]] = {m: [] for m in modules}
+
+    for m, info in modules.items():
+        loc: List[str] = []
+        ext: List[str] = []
+        for imp in info["imports"]:
+            if imp in local_mod_set:
+                loc.append(imp)
+                imported_by[imp].append(m)
+            else:
+                ext.append(imp)
+        imports_local[m] = sorted(set(loc))
+        imports_external[m] = sorted(set(ext))
+
+    for m in imported_by:
+        imported_by[m] = sorted(set(imported_by[m]))
+
+    # Compute transitive local import closure of PhysProof's 5 imported modules
+    pp_closure: Set[str] = set()
+    stack = [r for r in PHYSPROOF_CLOSURE_ROOTS if r in local_mod_set]
+    while stack:
+        cur = stack.pop()
+        if cur in pp_closure:
+            continue
+        pp_closure.add(cur)
+        for dep in imports_local.get(cur, []):
+            if dep not in pp_closure:
+                stack.append(dep)
+
+    return {
+        "modules": modules,
+        "imports_local": imports_local,
+        "imports_external": imports_external,
+        "imported_by": imported_by,
+        "physproof_closure": sorted(pp_closure),
+    }
+
+
+def inspect_toolchain_info(repo_root: Path) -> Dict[str, Any]:
+    root = repo_root.resolve()
+    tc_file = root / "lean-toolchain"
+    lakefile = root / "lakefile.lean"
+    manifest_file = root / "lake-manifest.json"
+
+    required_tc = tc_file.read_text(encoding="utf-8").strip() if tc_file.exists() else ""
+    lakefile_text = lakefile.read_text(encoding="utf-8") if lakefile.exists() else ""
+
+    manifest: Dict[str, Any] = {}
+    if manifest_file.exists():
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+
+    mathlib_pin: Dict[str, Any] = {}
+    for pkg in manifest.get("packages", []):
+        if isinstance(pkg, dict) and pkg.get("name") == "mathlib":
+            mathlib_pin = {
+                "url": pkg.get("url"),
+                "inputRev": pkg.get("inputRev"),
+                "rev": pkg.get("rev"),
+            }
+            break
+
+    lake_bin = shutil.which("lake")
+    lean_bin = shutil.which("lean")
+    elan_bin = shutil.which("elan")
+
+    installed_toolchains: List[str] = []
+    if elan_bin:
+        try:
+            res = subprocess.run(
+                [elan_bin, "toolchain", "list"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    cleaned = line.strip().split(" ", 1)[0]
+                    if cleaned and not cleaned.startswith("no "):
+                        installed_toolchains.append(cleaned)
+        except Exception:
+            pass
+
+    lake_dir = root / ".lake"
+    lake_packages_dir = lake_dir / "packages"
+    lake_build_dir = lake_dir / "build"
+
+    return {
+        "required_toolchain": required_tc,
+        "lakefile_present": lakefile.exists(),
+        "lakefile_libraries": re.findall(r"lean_lib\s+([A-Za-z0-9_]+)", lakefile_text),
+        "mathlib": mathlib_pin,
+        "manifest_package_count": len(manifest.get("packages", [])) if isinstance(manifest.get("packages"), list) else 0,
+        "local_environment": {
+            "lake_available": bool(lake_bin),
+            "lean_available": bool(lean_bin),
+            "elan_available": bool(elan_bin),
+            "installed_toolchains": installed_toolchains,
+            "required_toolchain_installed": bool(required_tc and required_tc in installed_toolchains),
+            "lake_dir_exists": lake_dir.exists(),
+            "lake_packages_ready": lake_packages_dir.exists() and any(lake_packages_dir.iterdir()) if lake_packages_dir.exists() else False,
+            "lake_build_exists": lake_build_dir.exists(),
+        },
+    }
+
+
+def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
+    diags: List[Dict[str, Any]] = []
+    root_errors = 0
+    cascade_errors = 0
+    warnings = 0
+
+    for line in output.splitlines():
+        m = LEAN_DIAG_RX.match(line.strip())
+        if m:
+            sev = m.group("severity")
+            msg = m.group("message")
+            diags.append(
+                {
+                    "file": m.group("file"),
+                    "line": int(m.group("line")),
+                    "column": int(m.group("col")),
+                    "severity": sev,
+                    "message": msg,
+                }
+            )
+            if sev == "error":
+                if "bad import" in msg.lower():
+                    cascade_errors += 1
+                else:
+                    root_errors += 1
+            elif sev == "warning":
+                warnings += 1
+        elif line.startswith("error:"):
+            msg = line[len("error:") :].strip()
+            diags.append({"file": "", "line": 0, "column": 0, "severity": "error", "message": msg})
+            if "bad import" in msg.lower():
+                cascade_errors += 1
+            else:
+                root_errors += 1
+
+    return {
+        "diagnostics": diags[:200],
+        "total_diagnostics": len(diags),
+        "root_errors": root_errors,
+        "cascade_bad_import_errors": cascade_errors,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Event Hub for Live SSE (/api/v1/events)
+# ---------------------------------------------------------------------------
+
+class EventHub:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subs: Set[queue.Queue] = set()
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=64)
+        with self._lock:
+            self._subs.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            self._subs.discard(q)
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subs)
+
+    def publish(self, event_type: str, payload: Dict[str, Any]) -> None:
+        msg = {
+            "event": event_type,
+            "timestamp": _utc_now_iso(),
+            "data": payload,
+        }
+        with self._lock:
+            dead: List[queue.Queue] = []
+            for q in self._subs:
+                try:
+                    q.put_nowait(msg)
+                except queue.Full:
+                    dead.append(q)
+            for q in dead:
+                self._subs.discard(q)
+
+
+# ---------------------------------------------------------------------------
+# MCP Schema Specifications (10 Tools, 4 Resources, 3 Prompts)
+# ---------------------------------------------------------------------------
+
+def _tool_spec(
+    name: str,
+    title: str,
+    description: str,
+    properties: Dict[str, Any],
+    *,
+    required: Optional[List[str]] = None,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = True,
+    open_world: bool = False,
+) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": {
+            "title": title,
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        },
+    }
+
+
+TOOLS_SPEC: List[Dict[str, Any]] = [
+    _tool_spec(
+        "lqi_overview",
+        "Get Lean-QuantumInfo Repository Overview",
+        "Inspect toolchain, libraries (QuantumInfo, ClassicalInfo, StatMech), total modules/lines/declarations/sorrys/axioms, PhysProof 5-module closure status, and local Lake readiness.",
+        {},
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_list_modules",
+        "List Lean Modules & Metrics",
+        "List Lean 4 modules across QuantumInfo, ClassicalInfo, and StatMech with line counts, declaration breakdowns, sorry/axiom counts, and imports.",
+        {
+            "library": {"type": "string", "enum": ["all", "QuantumInfo", "ClassicalInfo", "StatMech"], "default": "all"},
+            "prefix": {"type": "string", "description": "Optional module or path prefix filter (e.g. 'QuantumInfo.Finite.Entropy')."},
+            "only_with_sorrys": {"type": "boolean", "default": False},
+            "sort_by": {"type": "string", "enum": ["module", "lines", "declarations", "sorrys"], "default": "module"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+        },
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_search_declarations",
+        "Search Lean Declarations",
+        "Search theorem, lemma, def, structure, class, instance, abbrev, axiom, inductive, and opaque declarations by substring or regex with file, line, namespace, signature, docstring, and sorry status.",
+        {
+            "query": {"type": "string", "description": "Substring or regex to match against declaration name, full name, or signature."},
+            "regex": {"type": "boolean", "default": False},
+            "kind": {"type": "string", "enum": ["all"] + list(DECL_KINDS), "default": "all"},
+            "namespace": {"type": "string", "description": "Optional namespace substring filter."},
+            "module": {"type": "string", "description": "Optional module/path substring filter."},
+            "case_sensitive": {"type": "boolean", "default": False},
+            "only_with_sorrys": {"type": "boolean", "default": False},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 250, "default": 50},
+        },
+        required=["query"],
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_read_module",
+        "Read Lean Module or Declaration Body",
+        "Read a Lean 4 module by dot name (e.g. 'QuantumInfo.Finite.MState') or relative path, optionally sliced by line range or extracted by exact declaration name.",
+        {
+            "module": {"type": "string", "description": "Lean module name or relative .lean path."},
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1},
+            "declaration": {"type": "string", "description": "Optional declaration name (short or full) to extract its exact docstring + body."},
+            "include_line_numbers": {"type": "boolean", "default": True},
+            "max_lines": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 250},
+        },
+        required=["module"],
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_audit_sorrys_and_axioms",
+        "Audit Sorrys, Axioms & Kernel Escapes",
+        "Comment-aware exhaustive epistemic audit scanning all sorry, admit, axiom, sorryAx, native_decide, unsafe declarations, implemented_by, extern, opaque, and kernel bypass options across the library.",
+        {
+            "module": {"type": "string", "description": "Optional module or path prefix filter."},
+            "include_escapes": {"type": "boolean", "default": True},
+            "physproof_closure_only": {"type": "boolean", "default": False},
+        },
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_import_graph",
+        "Compute Module Import Dependency Graph",
+        "Compute direct and transitive local module imports and reverse dependents, cycle detection, and optional Mermaid graph rendering.",
+        {
+            "module": {"type": "string", "description": "Optional focus module to compute direct & transitive dependencies and reverse dependents."},
+            "include_external": {"type": "boolean", "default": False},
+            "format": {"type": "string", "enum": ["json", "mermaid"], "default": "json"},
+        },
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_check_module",
+        "Type-Check Lean Module with Lake",
+        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status.",
+        {
+            "module": {"type": "string", "description": "Lean module name or relative .lean path."},
+            "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 600, "default": 120},
+            "extra_args": {"type": "array", "items": {"type": "string"}, "description": "Optional safe Lean CLI flags (e.g. ['-DwarningAsError=false'])."},
+            "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake even if .lake/packages cache is missing."},
+        },
+        required=["module"],
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_write_module",
+        "Safely Create or Edit a Lean Module",
+        "Create, overwrite, or surgically edit a .lean file strictly inside the repository sandbox with path-traversal protection, unified diff preview, automatic backup, dry_run support, and optional post-write Lean check.",
+        {
+            "path": {"type": "string", "description": "Repo-relative .lean path or dot module name (must remain inside repository; cannot edit lakefile/manifest/toolchain/.git)."},
+            "mode": {"type": "string", "enum": ["overwrite", "create", "replace_range", "replace_text"], "default": "overwrite"},
+            "content": {"type": "string", "description": "Full file text (create/overwrite) or replacement block (replace_range)."},
+            "old_text": {"type": "string", "description": "Exact target text for mode='replace_text'."},
+            "new_text": {"type": "string", "description": "Replacement text for mode='replace_text'."},
+            "start_line": {"type": "integer", "minimum": 1, "description": "1-indexed start line for mode='replace_range'."},
+            "end_line": {"type": "integer", "minimum": 1, "description": "1-indexed inclusive end line for mode='replace_range'."},
+            "dry_run": {"type": "boolean", "default": False, "description": "Compute unified diff preview without modifying disk."},
+            "create_backup": {"type": "boolean", "default": True, "description": "Save a timestamped backup inside .lqi-mcp-backups/ before overwriting."},
+            "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing."},
+        },
+        required=["path"],
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+    ),
+    _tool_spec(
+        "lqi_append_theorem_stub",
+        "Append Typed Theorem or Lemma Stub",
+        "Append a properly typed theorem/lemma stub ending in `sorry` to a target or scratch .lean file, enforcing typed-sorry-over-weakening (rejects vacuous statements like True or 1 = 1).",
+        {
+            "path": {"type": "string", "description": "Target .lean path or scratch file inside repo (e.g. 'QuantumInfo/Scratch/MyLemma.lean')."},
+            "name": {"type": "string", "description": "Valid Lean declaration identifier (e.g. 'my_entropy_bound')."},
+            "kind": {"type": "string", "enum": ["theorem", "lemma"], "default": "theorem"},
+            "binders": {"type": "string", "description": "Optional typeclass/variable binders (e.g. '{d : Type*} [Fintype d] [DecidableEq d] (ρ : MState d)')."},
+            "statement": {"type": "string", "description": "Non-trivial Prop statement (type after `:`)."},
+            "docstring": {"type": "string", "description": "Optional mathematical docstring placed in `/-- ... -/`."},
+            "namespace": {"type": "string", "description": "Optional namespace wrapper."},
+            "imports": {"type": "array", "items": {"type": "string"}, "description": "Optional import lines used when creating a new file."},
+            "create_if_missing": {"type": "boolean", "default": True},
+            "dry_run": {"type": "boolean", "default": False},
+        },
+        required=["path", "name", "statement"],
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+    ),
+    _tool_spec(
+        "lqi_run_build",
+        "Run Lake Build Target",
+        "Trigger 'lake build <target>' (or target='physproof_closure' for the 5 PhysProof modules) with timeout, structured root-vs-cascade error counts, and clean toolchain checks.",
+        {
+            "target": {"type": "string", "description": "Optional Lake build target (e.g. 'QuantumInfo.Finite.Entropy.SSA' or 'physproof_closure'; empty builds default target)."},
+            "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
+            "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake build even if .lake/packages cache is not populated yet."},
+        },
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+    ),
+]
+
+RESOURCES_SPEC: List[Dict[str, Any]] = [
+    {"uri": "lqi://overview", "name": "Repository Overview", "description": "Toolchain, library counts, declaration/sorry totals, and PhysProof closure health.", "mimeType": "application/json"},
+    {"uri": "lqi://modules", "name": "Lean Module Index", "description": "All Lean 4 modules with lines, declarations, sorry counts, and imports.", "mimeType": "application/json"},
+    {"uri": "lqi://sorrys", "name": "Epistemic Sorry & Axiom Audit", "description": "Comment-aware audit of every sorry, admit, axiom, and kernel escape.", "mimeType": "application/json"},
+    {"uri": "lqi://toolchain", "name": "Toolchain & Lake Manifest", "description": "lean-toolchain, lakefile libraries, Mathlib pin, local Lake readiness, and redacted MCP config.", "mimeType": "application/json"},
+]
+
+PROMPTS_SPEC: List[Dict[str, Any]] = [
+    {
+        "name": "explore-quantum-info",
+        "description": "Map definitions, theorems, and dependencies for a quantum information topic in Lean-QuantumInfo.",
+        "arguments": [
+            {"name": "topic", "description": "Concept or symbol to explore (e.g. 'MState', 'CPTPMap', 'VonNeumann', 'SSA', 'SteinsLemma').", "required": False},
+        ],
+    },
+    {
+        "name": "discharge-sorry",
+        "description": "Evidence-driven workflow to discharge a sorry in a Lean 4 module without weakening the theorem statement.",
+        "arguments": [
+            {"name": "module", "description": "Target Lean module name or path.", "required": True},
+            {"name": "declaration", "description": "Optional specific theorem/lemma name to prove.", "required": False},
+        ],
+    },
+    {
+        "name": "epistemic-audit",
+        "description": "Run a PhysProof-grade epistemic soundness audit over the library or PhysProof import closure.",
+        "arguments": [
+            {"name": "scope", "description": "'all' or 'physproof_closure' (default: 'all').", "required": False},
+        ],
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# Core Engine (Tool Execution, Resource Read, Prompt Generation, JSON-RPC 2.0)
+# ---------------------------------------------------------------------------
+
+class LQIEngine:
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        events: Optional[EventHub] = None,
+    ) -> None:
+        self.config = config
+        self.repo_root = Path(config["repo_root"]).resolve()
+        self.events = events if events is not None else EventHub()
+
+    def is_mcp_enabled(self) -> bool:
+        return bool(self.config.get("agent_mcp_enabled", True))
+
+    def writes_allowed(self) -> bool:
+        return bool(self.config.get("agent_allow_writes", True))
+
+    # --- Tool Implementations ---
+
+    def tool_overview(self) -> Tuple[bool, Dict[str, Any]]:
+        scan = scan_repository(self.repo_root)
+        mods = scan["modules"]
+        tc = inspect_toolchain_info(self.repo_root)
+        pp_set = set(scan["physproof_closure"])
+
+        by_lib: Dict[str, Dict[str, int]] = {}
+        total_lines = 0
+        total_decls = 0
+        decl_kinds_total: Dict[str, int] = {}
+        total_sorrys = 0
+        total_axioms = 0
+        pp_sorrys = 0
+        pp_axioms = 0
+
+        for m, info in mods.items():
+            lib = info["library"]
+            bucket = by_lib.setdefault(lib, {"modules": 0, "lines": 0, "declarations": 0, "sorrys": 0, "axioms": 0})
+            bucket["modules"] += 1
+            bucket["lines"] += info["lines"]
+            bucket["declarations"] += info["declaration_count"]
+            bucket["sorrys"] += info["sorry_count"]
+            bucket["axioms"] += info["axiom_count"]
+
+            total_lines += info["lines"]
+            total_decls += info["declaration_count"]
+            total_sorrys += info["sorry_count"]
+            total_axioms += info["axiom_count"]
+            for k, v in info["counts_by_kind"].items():
+                decl_kinds_total[k] = decl_kinds_total.get(k, 0) + v
+            if m in pp_set:
+                pp_sorrys += info["sorry_count"]
+                pp_axioms += info["axiom_count"]
+
+        return True, {
+            "ok": True,
+            "repository": "lean-quantum-info",
+            "upstream": "Timeroot/Lean-QuantumInfo",
+            "fork_purpose": "PhysProof Lean v4.32.2 compatibility fork",
+            "license": "MIT",
+            "toolchain": tc["required_toolchain"],
+            "mathlib": tc["mathlib"],
+            "libraries": tc["lakefile_libraries"],
+            "totals": {
+                "modules": len(mods),
+                "lines": total_lines,
+                "declarations": total_decls,
+                "declarations_by_kind": decl_kinds_total,
+                "sorrys": total_sorrys,
+                "axioms": total_axioms,
+            },
+            "by_library": by_lib,
+            "physproof_closure": {
+                "root_modules": PHYSPROOF_CLOSURE_ROOTS,
+                "transitive_module_count": len(pp_set),
+                "sorry_lines": pp_sorrys,
+                "axiom_count": pp_axioms,
+                "axiom_free": (pp_axioms == 0),
+                "ssa_sorry_count": mods.get("QuantumInfo.Finite.Entropy.SSA", {}).get("sorry_count", 0),
+            },
+            "local_environment": tc["local_environment"],
+            "agent_guardrails": {
+                "agent_mcp_enabled": self.is_mcp_enabled(),
+                "agent_allow_writes": self.writes_allowed(),
+            },
+        }
+
+    def tool_list_modules(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        scan = scan_repository(self.repo_root)
+        mods = scan["modules"]
+        pp_set = set(scan["physproof_closure"])
+
+        lib_filter = str(args.get("library", "all") or "all")
+        prefix = str(args.get("prefix", "") or "").strip()
+        only_sorrys = bool(args.get("only_with_sorrys", False))
+        sort_by = str(args.get("sort_by", "module") or "module")
+        limit = max(1, min(500, int(args.get("limit", 200))))
+
+        items: List[Dict[str, Any]] = []
+        for m, info in mods.items():
+            if lib_filter != "all" and info["library"] != lib_filter:
+                continue
+            if prefix and not (m.startswith(prefix) or info["path"].startswith(prefix)):
+                continue
+            if only_sorrys and info["sorry_count"] == 0:
+                continue
+            items.append(
+                {
+                    "module": m,
+                    "path": info["path"],
+                    "library": info["library"],
+                    "lines": info["lines"],
+                    "declaration_count": info["declaration_count"],
+                    "counts_by_kind": info["counts_by_kind"],
+                    "sorry_count": info["sorry_count"],
+                    "axiom_count": info["axiom_count"],
+                    "local_import_count": len(scan["imports_local"].get(m, [])),
+                    "external_import_count": len(scan["imports_external"].get(m, [])),
+                    "imports": info["imports"],
+                    "physproof_closure": m in pp_set,
+                }
+            )
+
+        if sort_by == "lines":
+            items.sort(key=lambda x: (-x["lines"], x["module"]))
+        elif sort_by == "declarations":
+            items.sort(key=lambda x: (-x["declaration_count"], x["module"]))
+        elif sort_by == "sorrys":
+            items.sort(key=lambda x: (-x["sorry_count"], x["module"]))
+        else:
+            items.sort(key=lambda x: x["module"])
+
+        total_matched = len(items)
+        return True, {
+            "ok": True,
+            "total_matched": total_matched,
+            "returned": min(total_matched, limit),
+            "modules": items[:limit],
+        }
+
+    def tool_search_declarations(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        query = str(args.get("query", "") or "").strip()
+        if not query:
+            return False, {"ok": False, "error": "missing_query"}
+
+        use_regex = bool(args.get("regex", False))
+        kind_filter = str(args.get("kind", "all") or "all")
+        ns_filter = str(args.get("namespace", "") or "").strip()
+        mod_filter = str(args.get("module", "") or "").strip()
+        case_sensitive = bool(args.get("case_sensitive", False))
+        only_sorrys = bool(args.get("only_with_sorrys", False))
+        limit = max(1, min(250, int(args.get("limit", 50))))
+
+        flags = 0 if case_sensitive else re.IGNORECASE
+        if use_regex:
+            try:
+                rx = re.compile(query, flags)
+            except re.error as exc:
+                return False, {"ok": False, "error": "invalid_regex", "detail": str(exc)}
+        else:
+            rx = re.compile(re.escape(query), flags)
+
+        scan = scan_repository(self.repo_root)
+        matches: List[Dict[str, Any]] = []
+        total_matched = 0
+
+        for m in sorted(scan["modules"].keys()):
+            info = scan["modules"][m]
+            if mod_filter and mod_filter.lower() not in m.lower() and mod_filter.lower() not in info["path"].lower():
+                continue
+            for d in info["declarations"]:
+                if kind_filter != "all" and d["kind"] != kind_filter:
+                    continue
+                if only_sorrys and not d["has_sorry"]:
+                    continue
+                if ns_filter:
+                    ns_hay = f"{d['namespace']}.{d['full_name']}"
+                    if ns_filter.lower() not in ns_hay.lower():
+                        continue
+                if rx.search(d["name"]) or rx.search(d["full_name"]) or rx.search(d["signature"]):
+                    total_matched += 1
+                    if len(matches) < limit:
+                        matches.append(
+                            {
+                                "name": d["name"],
+                                "full_name": d["full_name"],
+                                "namespace": d["namespace"],
+                                "kind": d["kind"],
+                                "modifiers": d["modifiers"],
+                                "module": d["module"],
+                                "path": d["path"],
+                                "line": d["line"],
+                                "end_line": d["end_line"],
+                                "signature": d["signature"],
+                                "has_sorry": d["has_sorry"],
+                                "doc": (d["doc"][:240] + "...") if len(d["doc"]) > 240 else d["doc"],
+                            }
+                        )
+
+        return True, {
+            "ok": True,
+            "query": query,
+            "regex": use_regex,
+            "total_matched": total_matched,
+            "returned": len(matches),
+            "declarations": matches,
+        }
+
+    def tool_read_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        mod_ref = str(args.get("module", "") or "").strip()
+        target, rel_posix, err = resolve_repo_path(self.repo_root, mod_ref, require_lean=True, for_write=False)
+        if err or target is None or rel_posix is None:
+            return False, {"ok": False, "error": err or "invalid_module", "module": mod_ref}
+        if not target.exists():
+            return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
+
+        raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        total_lines = len(raw_lines)
+        include_nums = bool(args.get("include_line_numbers", True))
+        max_lines = max(1, min(1000, int(args.get("max_lines", 250))))
+        decl_name = str(args.get("declaration", "") or "").strip()
+
+        decl_match: Optional[Dict[str, Any]] = None
+        if decl_name:
+            parsed = parse_lean_file(target, self.repo_root)
+            exact = [d for d in parsed["declarations"] if d["full_name"] == decl_name or d["name"] == decl_name]
+            if not exact:
+                exact = [
+                    d
+                    for d in parsed["declarations"]
+                    if decl_name.lower() in d["full_name"].lower() or decl_name.lower() in d["name"].lower()
+                ]
+            if not exact:
+                return False, {
+                    "ok": False,
+                    "error": "declaration_not_found",
+                    "module": parsed["module"],
+                    "declaration": decl_name,
+                }
+            decl_match = exact[0]
+            # Include any leading docstring / attributes up to 5 lines above declaration
+            s_line = max(1, decl_match["line"] - (4 if decl_match["doc"] else 1))
+            e_line = min(total_lines, decl_match["end_line"])
+        else:
+            s_line = max(1, int(args.get("start_line", 1) or 1))
+            req_end = args.get("end_line")
+            e_line = min(total_lines, int(req_end)) if req_end is not None else min(total_lines, s_line + max_lines - 1)
+
+        if e_line < s_line:
+            e_line = s_line
+
+        truncated = False
+        if (e_line - s_line + 1) > max_lines:
+            e_line = s_line + max_lines - 1
+            truncated = True
+        elif e_line < total_lines and decl_name == "" and args.get("end_line") is None:
+            truncated = True
+
+        slice_lines = raw_lines[s_line - 1 : e_line]
+        if include_nums:
+            content = "\n".join(f"{s_line + i}: {ln}" for i, ln in enumerate(slice_lines))
+        else:
+            content = "\n".join(slice_lines)
+
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "module": module_name_from_rel(rel_posix),
+            "path": rel_posix,
+            "total_lines": total_lines,
+            "start_line": s_line,
+            "end_line": e_line,
+            "truncated": truncated,
+            "content": content,
+        }
+        if decl_match is not None:
+            payload["declaration_match"] = {
+                "name": decl_match["name"],
+                "full_name": decl_match["full_name"],
+                "kind": decl_match["kind"],
+                "line": decl_match["line"],
+                "end_line": decl_match["end_line"],
+                "has_sorry": decl_match["has_sorry"],
+            }
+        return True, payload
+
+    def tool_audit_sorrys_and_axioms(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        scan = scan_repository(self.repo_root)
+        mod_filter = str(args.get("module", "") or "").strip()
+        include_escapes = bool(args.get("include_escapes", True))
+        pp_only = bool(args.get("physproof_closure_only", False))
+        pp_set = set(scan["physproof_closure"])
+
+        core_cats = {"sorry", "admit", "axiom"}
+        findings: List[Dict[str, Any]] = []
+        counts_by_cat: Dict[str, int] = {}
+        by_module_map: Dict[str, Dict[str, Any]] = {}
+        pp_closure_axioms = 0
+        pp_closure_sorrys = 0
+
+        for m in sorted(scan["modules"].keys()):
+            info = scan["modules"][m]
+            for f in info["audit_findings"]:
+                if m in pp_set:
+                    if f["category"] == "axiom":
+                        pp_closure_axioms += 1
+                    elif f["category"] in ("sorry", "admit"):
+                        pp_closure_sorrys += 1
+                if pp_only and m not in pp_set:
+                    continue
+                if mod_filter and not (m.startswith(mod_filter) or info["path"].startswith(mod_filter)):
+                    continue
+                if not include_escapes and f["category"] not in core_cats:
+                    continue
+                findings.append(f)
+                cat = f["category"]
+                counts_by_cat[cat] = counts_by_cat.get(cat, 0) + 1
+                bm = by_module_map.setdefault(
+                    m,
+                    {"module": m, "path": info["path"], "physproof_closure": m in pp_set, "total": 0, "categories": {}},
+                )
+                bm["total"] += 1
+                bm["categories"][cat] = bm["categories"].get(cat, 0) + 1
+
+        by_module = sorted(by_module_map.values(), key=lambda x: (-x["total"], x["module"]))
+
+        return True, {
+            "ok": True,
+            "summary": {
+                "total_findings": len(findings),
+                "files_affected": len(by_module),
+                "counts_by_category": counts_by_cat,
+                "sorry_count": counts_by_cat.get("sorry", 0),
+                "admit_count": counts_by_cat.get("admit", 0),
+                "axiom_count": counts_by_cat.get("axiom", 0),
+                "physproof_closure_axiom_free": (pp_closure_axioms == 0),
+                "physproof_closure_sorry_lines": pp_closure_sorrys,
+                "physproof_closure_modules": len(pp_set),
+            },
+            "by_module": by_module,
+            "findings": findings,
+        }
+
+    def tool_import_graph(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        scan = scan_repository(self.repo_root)
+        mods = scan["modules"]
+        imp_local = scan["imports_local"]
+        imp_ext = scan["imports_external"]
+        imp_by = scan["imported_by"]
+
+        focus_raw = str(args.get("module", "") or "").strip()
+        include_external = bool(args.get("include_external", False))
+        fmt = str(args.get("format", "json") or "json")
+
+        focus: Optional[str] = None
+        if focus_raw:
+            if focus_raw in mods:
+                focus = focus_raw
+            else:
+                _, rel_posix, err = resolve_repo_path(self.repo_root, focus_raw, require_lean=True)
+                if not err and rel_posix:
+                    cand = module_name_from_rel(rel_posix)
+                    if cand in mods:
+                        focus = cand
+            if focus is None:
+                return False, {"ok": False, "error": "module_not_found", "module": focus_raw}
+
+        def bfs(start: str, adj: Dict[str, List[str]]) -> List[str]:
+            seen: Set[str] = set()
+            stack = list(adj.get(start, []))
+            while stack:
+                cur = stack.pop()
+                if cur in seen:
+                    continue
+                seen.add(cur)
+                for nxt in adj.get(cur, []):
+                    if nxt not in seen:
+                        stack.append(nxt)
+            return sorted(seen)
+
+        # Cycle check via DFS coloring
+        color: Dict[str, int] = {}
+        cycles: List[List[str]] = []
+
+        def dfs(u: str, trail: List[str]) -> None:
+            color[u] = 1
+            trail.append(u)
+            for v in imp_local.get(u, []):
+                c = color.get(v, 0)
+                if c == 1:
+                    idx = trail.index(v)
+                    cycles.append(trail[idx:] + [v])
+                elif c == 0:
+                    dfs(v, trail)
+            trail.pop()
+            color[u] = 2
+
+        for m in sorted(mods.keys()):
+            if color.get(m, 0) == 0:
+                dfs(m, [])
+
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "module_count": len(mods),
+            "edge_count": sum(len(v) for v in imp_local.values()),
+            "acyclic": len(cycles) == 0,
+            "cycles": cycles[:10],
+        }
+
+        if focus:
+            trans_deps = bfs(focus, imp_local)
+            trans_rev = bfs(focus, imp_by)
+            payload["focus"] = {
+                "module": focus,
+                "direct_imports": imp_local.get(focus, []),
+                "direct_imported_by": imp_by.get(focus, []),
+                "transitive_imports": trans_deps,
+                "transitive_imported_by": trans_rev,
+                "external_imports": imp_ext.get(focus, []) if include_external else [],
+            }
+            if fmt == "mermaid":
+                lines = ["flowchart LR"]
+                subset = set([focus] + imp_local.get(focus, []) + imp_by.get(focus, []))
+                for u in sorted(subset):
+                    for v in imp_local.get(u, []):
+                        if v in subset:
+                            lines.append(f'  "{u}" --> "{v}"')
+                payload["mermaid"] = "\n".join(lines)
+        else:
+            roots = sorted(m for m in mods if not imp_by.get(m))
+            leaves = sorted(m for m in mods if not imp_local.get(m))
+            payload["roots"] = roots
+            payload["leaves"] = leaves
+            payload["imports"] = imp_local
+            payload["imported_by"] = imp_by
+            if include_external:
+                payload["external_imports"] = imp_ext
+            if fmt == "mermaid":
+                lines = ["flowchart LR"]
+                for u in sorted(imp_local.keys()):
+                    for v in imp_local[u]:
+                        lines.append(f'  "{u}" --> "{v}"')
+                payload["mermaid"] = "\n".join(lines)
+
+        return True, payload
+
+    def tool_check_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        mod_ref = str(args.get("module", "") or "").strip()
+        target, rel_posix, err = resolve_repo_path(self.repo_root, mod_ref, require_lean=True, for_write=False)
+        if err or target is None or rel_posix is None:
+            return False, {"ok": False, "error": err or "invalid_module", "module": mod_ref}
+        if not target.exists():
+            return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
+
+        timeout_s = max(5, min(600, int(args.get("timeout_seconds", self.config.get("lake_timeout_seconds", 120)))))
+        force_run = bool(args.get("force_run", False))
+        extra_args_raw = args.get("extra_args") or []
+        extra_args: List[str] = []
+        if isinstance(extra_args_raw, list):
+            for flag in extra_args_raw:
+                fs = str(flag).strip()
+                if not SAFE_LEAN_FLAG_RX.match(fs):
+                    return False, {"ok": False, "error": "disallowed_lean_flag", "flag": fs}
+                extra_args.append(fs)
+
+        tc = inspect_toolchain_info(self.repo_root)
+        env = tc["local_environment"]
+        if not env["lake_available"]:
+            return True, {
+                "ok": True,
+                "checked": False,
+                "toolchain_available": False,
+                "module": module_name_from_rel(rel_posix),
+                "path": rel_posix,
+                "required_toolchain": tc["required_toolchain"],
+                "hint": "Install elan/Lean 4 (https://elan.lean-lang.org) and run `lake exe cache get` to enable live Lean type-checking.",
+            }
+
+        if not force_run and (not env["lake_packages_ready"] or not env["required_toolchain_installed"]):
+            return True, {
+                "ok": True,
+                "checked": False,
+                "toolchain_available": True,
+                "lake_cache_ready": env["lake_packages_ready"],
+                "required_toolchain_installed": env["required_toolchain_installed"],
+                "required_toolchain": tc["required_toolchain"],
+                "installed_toolchains": env["installed_toolchains"],
+                "module": module_name_from_rel(rel_posix),
+                "path": rel_posix,
+                "hint": "Populate Mathlib oleans with `lake exe cache get` (and install toolchain `"
+                + tc["required_toolchain"]
+                + "`), or pass `force_run: true` to invoke `lake env lean` directly.",
+            }
+
+        cmd = ["lake", "env", "lean"] + extra_args + [rel_posix]
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.repo_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            elapsed = round(time.monotonic() - t0, 3)
+            combined = (proc.stdout + "\n" + proc.stderr).strip()
+            diag = parse_lean_diagnostics(combined)
+            payload = {
+                "ok": proc.returncode == 0,
+                "checked": True,
+                "toolchain_available": True,
+                "module": module_name_from_rel(rel_posix),
+                "path": rel_posix,
+                "command": cmd,
+                "exit_code": proc.returncode,
+                "duration_seconds": elapsed,
+                "diagnostics": diag["diagnostics"],
+                "root_errors": diag["root_errors"],
+                "cascade_bad_import_errors": diag["cascade_bad_import_errors"],
+                "warnings": diag["warnings"],
+                "output_tail": combined[-4000:],
+            }
+            self.events.publish("check_finished", {"module": payload["module"], "exit_code": proc.returncode, "duration_seconds": elapsed})
+            return proc.returncode == 0, payload
+        except subprocess.TimeoutExpired:
+            return False, {
+                "ok": False,
+                "checked": False,
+                "error": "lean_check_timeout",
+                "module": module_name_from_rel(rel_posix),
+                "timeout_seconds": timeout_s,
+            }
+
+    def tool_write_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not self.writes_allowed():
+            return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
+
+        raw_path = str(args.get("path", "") or "").strip()
+        target, rel_posix, err = resolve_repo_path(self.repo_root, raw_path, require_lean=True, for_write=True)
+        if err or target is None or rel_posix is None:
+            return False, {"ok": False, "error": err or "invalid_path", "path": raw_path}
+
+        mode = str(args.get("mode", "overwrite") or "overwrite")
+        dry_run = bool(args.get("dry_run", False))
+        create_backup = bool(args.get("create_backup", True))
+        verify_lean = bool(args.get("verify_with_lean", False))
+
+        existed = target.exists()
+        old_content = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+
+        if mode == "create":
+            if existed:
+                return False, {"ok": False, "error": "file_already_exists", "path": rel_posix}
+            if "content" not in args or args["content"] is None:
+                return False, {"ok": False, "error": "missing_content"}
+            new_content = str(args["content"])
+        elif mode == "overwrite":
+            if "content" not in args or args["content"] is None:
+                return False, {"ok": False, "error": "missing_content"}
+            new_content = str(args["content"])
+        elif mode == "replace_text":
+            if not existed:
+                return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
+            old_text = str(args.get("old_text", "") or "")
+            new_text = str(args.get("new_text", "") if args.get("new_text") is not None else "")
+            if not old_text:
+                return False, {"ok": False, "error": "missing_old_text"}
+            occ = old_content.count(old_text)
+            if occ == 0:
+                return False, {"ok": False, "error": "old_text_not_found", "path": rel_posix}
+            if occ > 1:
+                return False, {"ok": False, "error": "old_text_ambiguous", "occurrences": occ, "path": rel_posix}
+            new_content = old_content.replace(old_text, new_text, 1)
+        elif mode == "replace_range":
+            if not existed:
+                return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
+            s_line = int(args.get("start_line", 0) or 0)
+            e_line = int(args.get("end_line", 0) or 0)
+            if s_line < 1 or e_line < s_line:
+                return False, {"ok": False, "error": "invalid_line_range", "start_line": s_line, "end_line": e_line}
+            lines = old_content.splitlines(keepends=True)
+            if s_line > len(lines) + 1:
+                return False, {"ok": False, "error": "start_line_out_of_bounds", "total_lines": len(lines)}
+            repl = str(args.get("content", "") if args.get("content") is not None else "")
+            if repl and not repl.endswith("\n"):
+                repl += "\n"
+            new_content = "".join(lines[: s_line - 1]) + repl + "".join(lines[e_line:])
+        else:
+            return False, {"ok": False, "error": "unknown_write_mode", "mode": mode}
+
+        diff_lines = list(
+            difflib.unified_diff(
+                old_content.splitlines(keepends=True),
+                new_content.splitlines(keepends=True),
+                fromfile=f"a/{rel_posix}",
+                tofile=f"b/{rel_posix}",
+                n=3,
+            )
+        )
+        diff_preview = "".join(diff_lines)
+        if len(diff_preview) > 8000:
+            diff_preview = diff_preview[:7960] + "\n... [diff truncated]\n"
+
+        backup_rel: Optional[str] = None
+        if not dry_run:
+            if existed and create_backup:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                bdir = self.repo_root / ".lqi-mcp-backups" / stamp
+                bfile = bdir / rel_posix
+                bfile.parent.mkdir(parents=True, exist_ok=True)
+                bfile.write_text(old_content, encoding="utf-8")
+                backup_rel = bfile.relative_to(self.repo_root).as_posix()
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(new_content, encoding="utf-8")
+            self.events.publish(
+                "module_written",
+                {
+                    "path": rel_posix,
+                    "module": module_name_from_rel(rel_posix),
+                    "mode": mode,
+                    "created": not existed,
+                    "bytes": len(new_content.encode("utf-8")),
+                },
+            )
+
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "path": rel_posix,
+            "module": module_name_from_rel(rel_posix),
+            "mode": mode,
+            "dry_run": dry_run,
+            "created": not existed,
+            "bytes_written": len(new_content.encode("utf-8")) if not dry_run else 0,
+            "lines_before": len(old_content.splitlines()),
+            "lines_after": len(new_content.splitlines()),
+            "backup_path": backup_rel,
+            "diff_preview": diff_preview,
+        }
+
+        if verify_lean and not dry_run:
+            _, chk = self.tool_check_module({"module": rel_posix})
+            payload["lean_check"] = chk
+
+        return True, payload
+
+    def tool_append_theorem_stub(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not self.writes_allowed():
+            return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
+
+        raw_path = str(args.get("path", "") or "").strip()
+        target, rel_posix, err = resolve_repo_path(self.repo_root, raw_path, require_lean=True, for_write=True)
+        if err or target is None or rel_posix is None:
+            return False, {"ok": False, "error": err or "invalid_path", "path": raw_path}
+
+        name = str(args.get("name", "") or "").strip()
+        if not name or not VALID_LEAN_IDENT_RX.match(name):
+            return False, {"ok": False, "error": "invalid_declaration_name", "name": name}
+
+        kind = str(args.get("kind", "theorem") or "theorem")
+        if kind not in ("theorem", "lemma"):
+            return False, {"ok": False, "error": "invalid_stub_kind", "kind": kind}
+
+        statement = str(args.get("statement", "") or "").strip()
+        if not statement:
+            return False, {"ok": False, "error": "empty_statement"}
+
+        norm_stmt = re.sub(r"\s+", "", statement).lower()
+        if norm_stmt in TRIVIAL_STATEMENTS_NORM or norm_stmt in ("sorry", "false"):
+            return False, {
+                "ok": False,
+                "error": "vacuous_statement_rejected",
+                "policy": "typed-sorry-over-weakening",
+                "hint": "Provide the genuine mathematical Prop statement with `sorry` rather than a trivial/vacuous placeholder.",
+            }
+
+        binders = str(args.get("binders", "") or "").strip()
+        docstring = str(args.get("docstring", "") or "").strip()
+        namespace = str(args.get("namespace", "") or "").strip()
+        imports = args.get("imports") or []
+        create_if_missing = bool(args.get("create_if_missing", True))
+        dry_run = bool(args.get("dry_run", False))
+
+        if namespace and not VALID_LEAN_IDENT_RX.match(namespace):
+            return False, {"ok": False, "error": "invalid_namespace", "namespace": namespace}
+
+        existed = target.exists()
+        if not existed and not create_if_missing:
+            return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
+
+        old_content = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+        if existed:
+            parsed = parse_lean_file(target, self.repo_root)
+            existing_names = {d["name"] for d in parsed["declarations"]} | {d["full_name"] for d in parsed["declarations"]}
+            cand_full = f"{namespace}.{name}" if namespace else name
+            if name in existing_names or cand_full in existing_names:
+                return False, {"ok": False, "error": "duplicate_declaration_name", "name": name, "path": rel_posix}
+
+        stub_lines: List[str] = []
+        if docstring:
+            stub_lines.append(f"/-- {docstring} -/")
+        header = f"{kind} {name}"
+        if binders:
+            header += f" {binders}"
+        header += f" :\n    {statement} := by"
+        stub_lines.append(header)
+        stub_lines.append("  -- TODO: discharge sorry without weakening the statement")
+        stub_lines.append("  sorry")
+
+        block = "\n".join(stub_lines)
+        if namespace:
+            block = f"namespace {namespace}\n\n{block}\n\nend {namespace}"
+
+        if existed:
+            sep = "\n\n" if old_content.endswith("\n") else "\n\n"
+            new_content = old_content.rstrip("\n") + sep + block + "\n"
+        else:
+            header_parts: List[str] = []
+            if isinstance(imports, list):
+                for imp in imports:
+                    im_s = str(imp).strip()
+                    if im_s:
+                        header_parts.append(f"import {im_s}")
+            prefix_txt = ("\n".join(header_parts) + "\n\n") if header_parts else ""
+            new_content = prefix_txt + block + "\n"
+
+        diff_preview = "".join(
+            difflib.unified_diff(
+                old_content.splitlines(keepends=True),
+                new_content.splitlines(keepends=True),
+                fromfile=f"a/{rel_posix}",
+                tofile=f"b/{rel_posix}",
+                n=2,
+            )
+        )
+
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(new_content, encoding="utf-8")
+            self.events.publish(
+                "theorem_stub_appended",
+                {"path": rel_posix, "module": module_name_from_rel(rel_posix), "kind": kind, "name": name},
+            )
+
+        return True, {
+            "ok": True,
+            "path": rel_posix,
+            "module": module_name_from_rel(rel_posix),
+            "kind": kind,
+            "name": name,
+            "created": not existed,
+            "dry_run": dry_run,
+            "stub": block,
+            "diff_preview": diff_preview,
+        }
+
+    def tool_run_build(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not self.writes_allowed():
+            return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
+
+        raw_target = str(args.get("target", "") or "").strip()
+        timeout_s = max(5, min(1800, int(args.get("timeout_seconds", 300))))
+        force_run = bool(args.get("force_run", False))
+
+        targets: List[str] = []
+        if raw_target == "physproof_closure":
+            targets = list(PHYSPROOF_CLOSURE_ROOTS)
+        elif raw_target:
+            if not SAFE_TARGET_RX.match(raw_target):
+                return False, {"ok": False, "error": "invalid_build_target", "target": raw_target}
+            targets = [t for t in raw_target.split() if t]
+
+        tc = inspect_toolchain_info(self.repo_root)
+        env = tc["local_environment"]
+        if not env["lake_available"]:
+            return True, {
+                "ok": True,
+                "built": False,
+                "toolchain_available": False,
+                "targets": targets,
+                "required_toolchain": tc["required_toolchain"],
+                "hint": "Install elan/Lean 4 (https://elan.lean-lang.org) and run `lake exe cache get` before building.",
+            }
+
+        if not force_run and (not env["lake_packages_ready"] or not env["required_toolchain_installed"]):
+            return True, {
+                "ok": True,
+                "built": False,
+                "toolchain_available": True,
+                "lake_cache_ready": env["lake_packages_ready"],
+                "required_toolchain_installed": env["required_toolchain_installed"],
+                "required_toolchain": tc["required_toolchain"],
+                "installed_toolchains": env["installed_toolchains"],
+                "targets": targets,
+                "hint": "Run `lake exe cache get` (with toolchain `"
+                + tc["required_toolchain"]
+                + "`) first, or pass `force_run: true` to invoke `lake build` directly.",
+            }
+
+        cmd = ["lake", "build"] + targets
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.repo_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            elapsed = round(time.monotonic() - t0, 3)
+            combined = (proc.stdout + "\n" + proc.stderr).strip()
+            diag = parse_lean_diagnostics(combined)
+            payload = {
+                "ok": proc.returncode == 0,
+                "built": True,
+                "toolchain_available": True,
+                "command": cmd,
+                "targets": targets,
+                "exit_code": proc.returncode,
+                "duration_seconds": elapsed,
+                "root_errors": diag["root_errors"],
+                "cascade_bad_import_errors": diag["cascade_bad_import_errors"],
+                "warnings": diag["warnings"],
+                "diagnostics": diag["diagnostics"],
+                "output_tail": combined[-6000:],
+            }
+            self.events.publish("build_finished", {"targets": targets, "exit_code": proc.returncode, "duration_seconds": elapsed})
+            return proc.returncode == 0, payload
+        except subprocess.TimeoutExpired:
+            return False, {
+                "ok": False,
+                "built": False,
+                "error": "lake_build_timeout",
+                "targets": targets,
+                "timeout_seconds": timeout_s,
+            }
+
+    def execute_tool(self, name: str, args: Optional[Dict[str, Any]] = None) -> Tuple[bool, Dict[str, Any]]:
+        if not self.is_mcp_enabled():
+            return False, {"ok": False, "error": "agent_mcp_disabled"}
+        a = args if isinstance(args, dict) else {}
+        dispatch = {
+            "lqi_overview": lambda: self.tool_overview(),
+            "lqi_list_modules": lambda: self.tool_list_modules(a),
+            "lqi_search_declarations": lambda: self.tool_search_declarations(a),
+            "lqi_read_module": lambda: self.tool_read_module(a),
+            "lqi_audit_sorrys_and_axioms": lambda: self.tool_audit_sorrys_and_axioms(a),
+            "lqi_import_graph": lambda: self.tool_import_graph(a),
+            "lqi_check_module": lambda: self.tool_check_module(a),
+            "lqi_write_module": lambda: self.tool_write_module(a),
+            "lqi_append_theorem_stub": lambda: self.tool_append_theorem_stub(a),
+            "lqi_run_build": lambda: self.tool_run_build(a),
+        }
+        fn = dispatch.get(name)
+        if fn is None:
+            return False, {"ok": False, "error": "unknown_tool", "tool": name}
+        ok, payload = fn()
+        self.events.publish("tool_call", {"tool": name, "ok": ok})
+        return ok, payload
+
+    # --- Resources ---
+
+    def read_resource(self, uri: str) -> Tuple[bool, str, str]:
+        if uri == "lqi://overview":
+            _, data = self.tool_overview()
+            return True, "application/json", json.dumps(data, indent=2)
+        if uri == "lqi://modules":
+            _, data = self.tool_list_modules({"limit": 500})
+            return True, "application/json", json.dumps(data, indent=2)
+        if uri == "lqi://sorrys":
+            _, data = self.tool_audit_sorrys_and_axioms({"include_escapes": True})
+            return True, "application/json", json.dumps(data, indent=2)
+        if uri == "lqi://toolchain":
+            tc = inspect_toolchain_info(self.repo_root)
+            tc["mcp_config"] = redact_secrets(self.config)
+            return True, "application/json", json.dumps(tc, indent=2)
+        return False, "application/json", json.dumps({"ok": False, "error": "unknown_resource", "uri": uri}, indent=2)
+
+    # --- Prompts ---
+
+    def get_prompt(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Tuple[bool, Dict[str, Any]]:
+        a = arguments if isinstance(arguments, dict) else {}
+        if name == "explore-quantum-info":
+            topic = str(a.get("topic", "MState and VonNeumann entropy") or "MState and VonNeumann entropy")
+            return True, {
+                "description": f"Explore Lean-QuantumInfo formalization for topic: {topic}",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Map the Lean 4 formalization of `{topic}` in Lean-QuantumInfo:\n"
+                                "1. Call `lqi_overview` to inspect the toolchain and library structure.\n"
+                                f"2. Call `lqi_search_declarations` with query `{topic}` to locate definitions, structures, and theorems.\n"
+                                "3. Call `lqi_import_graph` on the most central module to inspect local dependencies and reverse dependents.\n"
+                                "4. Call `lqi_read_module` on the key declarations and summarize conventions (HermitianMat, Loewner order, MState, CPTPMap, CFC, entropy) with exact module:line citations."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if name == "discharge-sorry":
+            mod = str(a.get("module", "") or "").strip()
+            decl = str(a.get("declaration", "") or "").strip()
+            if not mod:
+                return False, {"error": "missing_required_argument", "argument": "module"}
+            target_desc = f"`{decl}` in `{mod}`" if decl else f"a sorry in `{mod}`"
+            return True, {
+                "description": f"Discharge sorry for {target_desc} without weakening the theorem statement",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Discharge {target_desc} in Lean-QuantumInfo (Lean v4.32.2):\n"
+                                f"1. Call `lqi_audit_sorrys_and_axioms` filtered to module `{mod}` to find every sorry site.\n"
+                                f"2. Call `lqi_read_module` on `{mod}` (or specific declaration `{decl or '<name>'}`) and `lqi_search_declarations` for helper lemmas.\n"
+                                "3. Preserve the theorem statement verbatim (typed-sorry-over-weakening: NEVER weaken hypotheses or conclusions).\n"
+                                "4. Keep Lean 4.31/4.32 pitfalls in mind (`simpa ... using! h`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).\n"
+                                "5. Preview edits with `lqi_write_module(..., dry_run=true)` first, then apply with `verify_with_lean=true` or follow with `lqi_check_module`."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if name == "epistemic-audit":
+            scope = str(a.get("scope", "all") or "all")
+            pp_only = scope.lower() in ("physproof", "physproof_closure", "closure")
+            return True, {
+                "description": f"Run a PhysProof-grade epistemic audit (scope={scope})",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Run a rigorous epistemic soundness audit of Lean-QuantumInfo (scope: `{scope}`):\n"
+                                "1. Call `lqi_overview` to inspect toolchain, Mathlib pin, and PhysProof 5-module closure summary.\n"
+                                f"2. Call `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only={str(pp_only).lower()})`.\n"
+                                "3. Check every `sorry`, `admit`, custom `axiom`, `sorryAx`, `native_decide`, `unsafe` declaration, `implemented_by`, `extern`, `opaque`, and kernel-bypass option.\n"
+                                "4. Call `lqi_import_graph` on `QuantumInfo.Finite.Entropy.SSA` to confirm whether any custom axiom (e.g. `sandwichedRenyiEntropy_DPI_ax`) enters PhysProof's import closure.\n"
+                                "5. Report verified counts with exact file:line citations."
+                            ),
+                        },
+                    }
+                ],
+            }
+        return False, {"error": "unknown_prompt", "name": name}
+
+    # --- MCP JSON-RPC 2.0 Router ---
+
+    def handle_rpc(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(req, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+        method = str(req.get("method", "") or "")
+        if "id" not in req or method.startswith("notifications/"):
+            return None
+        rid = req["id"]
+        params = req.get("params")
+        if not isinstance(params, dict):
+            params = {}
+
+        if method == "initialize":
+            ver = str(params.get("protocolVersion", "2025-11-25"))
+            chosen = ver if ver in SUPPORTED_PROTOCOLS else "2025-11-25"
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "protocolVersion": chosen,
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
+                    },
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                    "instructions": (
+                        "Lean-QuantumInfo MCP server (PhysProof Lean v4.32.2 compatibility fork). "
+                        "Use lqi_overview, lqi_search_declarations, lqi_read_module, and lqi_audit_sorrys_and_axioms "
+                        "before editing Lean modules; never weaken theorem statements."
+                    ),
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": rid, "result": {}}
+
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS_SPEC}}
+
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"resources": RESOURCES_SPEC}}
+
+        if method == "resources/read":
+            uri = str(params.get("uri", "") or "")
+            ok, mime, text = self.read_resource(uri)
+            if not ok:
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {"contents": [{"uri": uri, "mimeType": mime, "text": text}]},
+            }
+
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": PROMPTS_SPEC}}
+
+        if method == "prompts/get":
+            pname = str(params.get("name", "") or "")
+            ok, result = self.get_prompt(pname, params.get("arguments"))
+            if not ok:
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": json.dumps(result)}}
+            return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+        if method == "tools/call":
+            if not self.is_mcp_enabled():
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "agent_mcp_disabled"}}
+            tname = str(params.get("name", "") or "")
+            targs = params.get("arguments") or {}
+            ok, payload = self.execute_tool(tname, targs)
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "structuredContent": payload,
+                    "isError": not ok,
+                },
+            }
+
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI 3.1 & /.well-known/agent.json Generators
+# ---------------------------------------------------------------------------
+
+def build_agent_manifest(host: str, port: int, engine: LQIEngine) -> Dict[str, Any]:
+    base = f"http://{host}:{port}"
+    return {
+        "schema_version": "1.0",
+        "name": "Lean-QuantumInfo",
+        "description": "AI-native MCP, REST, OpenAPI 3.1, and SSE interface for the Lean-QuantumInfo Lean 4 formalization library (PhysProof v4.32.2 compatibility fork).",
+        "version": SERVER_VERSION,
+        "license": "MIT",
+        "mcp_enabled": engine.is_mcp_enabled(),
+        "writes_enabled": engine.writes_allowed(),
+        "transports": {
+            "streamable_http_mcp": f"{base}/mcp",
+            "stdio_mcp": "python3 mcp/lean_quantum_info_mcp.py",
+            "rest_api": f"{base}/api/v1",
+            "sse_events": f"{base}/api/v1/events",
+            "openapi": f"{base}/openapi.json",
+        },
+        "mcp_protocols": sorted(SUPPORTED_PROTOCOLS),
+        "tools": [t["name"] for t in TOOLS_SPEC],
+        "resources": [r["uri"] for r in RESOURCES_SPEC],
+        "prompts": [p["name"] for p in PROMPTS_SPEC],
+        "security": {
+            "loopback_only_default": True,
+            "browser_origin_blocked": True,
+            "bearer_token_configured": bool(engine.config.get("agent_remote_token")),
+            "repo_path_sandbox": True,
+            "protected_files": sorted(PROTECTED_WRITE_FILES),
+        },
+    }
+
+
+def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
+    base = f"http://{host}:{port}"
+    tool_schemas = {t["name"]: t["inputSchema"] for t in TOOLS_SPEC}
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Lean-QuantumInfo Local Agent & MCP API",
+            "version": SERVER_VERSION,
+            "description": "Local zero-dependency REST, SSE, and Streamable HTTP MCP API for exploring, auditing, editing, and type-checking Lean-QuantumInfo.",
+            "license": {"name": "MIT"},
+        },
+        "servers": [{"url": base}],
+        "paths": {
+            "/mcp": {
+                "post": {
+                    "summary": "Streamable HTTP MCP JSON-RPC 2.0 endpoint",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "responses": {"200": {"description": "JSON-RPC 2.0 response"}, "202": {"description": "Notification accepted"}},
+                }
+            },
+            "/.well-known/agent.json": {
+                "get": {"summary": "Agent discovery manifest", "responses": {"200": {"description": "Manifest JSON"}}}
+            },
+            "/openapi.json": {
+                "get": {"summary": "OpenAPI 3.1 specification", "responses": {"200": {"description": "OpenAPI JSON"}}}
+            },
+            "/api/v1/status": {
+                "get": {"summary": "Repository overview and MCP server status", "responses": {"200": {"description": "Status JSON"}}}
+            },
+            "/api/v1/overview": {
+                "get": {"summary": "Repository overview", "responses": {"200": {"description": "Overview JSON"}}}
+            },
+            "/api/v1/modules": {
+                "get": {
+                    "summary": "List Lean modules",
+                    "parameters": [
+                        {"name": "library", "in": "query", "schema": {"type": "string"}},
+                        {"name": "prefix", "in": "query", "schema": {"type": "string"}},
+                        {"name": "only_with_sorrys", "in": "query", "schema": {"type": "boolean"}},
+                        {"name": "sort_by", "in": "query", "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                    ],
+                    "responses": {"200": {"description": "Module list JSON"}},
+                }
+            },
+            "/api/v1/declarations": {
+                "get": {
+                    "summary": "Search Lean declarations",
+                    "parameters": [
+                        {"name": "query", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "kind", "in": "query", "schema": {"type": "string"}},
+                        {"name": "namespace", "in": "query", "schema": {"type": "string"}},
+                        {"name": "module", "in": "query", "schema": {"type": "string"}},
+                        {"name": "regex", "in": "query", "schema": {"type": "boolean"}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+                    ],
+                    "responses": {"200": {"description": "Matching declarations JSON"}},
+                }
+            },
+            "/api/v1/module": {
+                "get": {
+                    "summary": "Read a Lean module or declaration body",
+                    "parameters": [
+                        {"name": "module", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "start_line", "in": "query", "schema": {"type": "integer"}},
+                        {"name": "end_line", "in": "query", "schema": {"type": "integer"}},
+                        {"name": "declaration", "in": "query", "schema": {"type": "string"}},
+                    ],
+                    "responses": {"200": {"description": "Module source slice JSON"}},
+                }
+            },
+            "/api/v1/audit": {
+                "get": {
+                    "summary": "Comment-aware audit of sorrys, axioms, and kernel escapes",
+                    "parameters": [
+                        {"name": "module", "in": "query", "schema": {"type": "string"}},
+                        {"name": "include_escapes", "in": "query", "schema": {"type": "boolean"}},
+                        {"name": "physproof_closure_only", "in": "query", "schema": {"type": "boolean"}},
+                    ],
+                    "responses": {"200": {"description": "Audit JSON"}},
+                }
+            },
+            "/api/v1/graph": {
+                "get": {
+                    "summary": "Compute module import graph",
+                    "parameters": [
+                        {"name": "module", "in": "query", "schema": {"type": "string"}},
+                        {"name": "include_external", "in": "query", "schema": {"type": "boolean"}},
+                        {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["json", "mermaid"]}},
+                    ],
+                    "responses": {"200": {"description": "Import graph JSON"}},
+                }
+            },
+            "/api/v1/toolchain": {
+                "get": {"summary": "Toolchain, Mathlib pin, and redacted MCP config", "responses": {"200": {"description": "Toolchain JSON"}}}
+            },
+            "/api/v1/events": {
+                "get": {"summary": "Live Server-Sent Events (SSE) stream", "responses": {"200": {"description": "text/event-stream"}}}
+            },
+            "/api/v1/check": {
+                "post": {
+                    "summary": "Run lake env lean on a module",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": tool_schemas["lqi_check_module"]}}},
+                    "responses": {"200": {"description": "Lean check result"}},
+                }
+            },
+            "/api/v1/write": {
+                "post": {
+                    "summary": "Safely create or edit a Lean module inside repo sandbox",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": tool_schemas["lqi_write_module"]}}},
+                    "responses": {"200": {"description": "Write result with diff preview"}},
+                }
+            },
+            "/api/v1/stub": {
+                "post": {
+                    "summary": "Append a typed theorem/lemma sorry stub",
+                    "requestBody": {"required": True, "content": {"application/json": {"schema": tool_schemas["lqi_append_theorem_stub"]}}},
+                    "responses": {"200": {"description": "Stub append result"}},
+                }
+            },
+            "/api/v1/build": {
+                "post": {
+                    "summary": "Trigger lake build target",
+                    "requestBody": {"required": False, "content": {"application/json": {"schema": tool_schemas["lqi_run_build"]}}},
+                    "responses": {"200": {"description": "Build output & diagnostics"}},
+                }
+            },
+            "/api/v1/tool/{tool_name}": {
+                "post": {
+                    "summary": "Invoke any Lean-QuantumInfo MCP tool over REST",
+                    "parameters": [{"name": "tool_name", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "requestBody": {"required": False, "content": {"application/json": {"schema": {"type": "object"}}}},
+                    "responses": {"200": {"description": "Structured tool result"}},
+                }
+            },
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Streamable HTTP MCP + REST + SSE Server
+# ---------------------------------------------------------------------------
+
+class LQIHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        engine: LQIEngine,
+        *,
+        sse_keepalive_seconds: float = 15.0,
+    ) -> None:
+        self.engine = engine
+        self.sse_keepalive_seconds = sse_keepalive_seconds
+        self.shutdown_event = threading.Event()
+        super().__init__(server_address, LQIRequestHandler)
+
+    def server_close(self) -> None:
+        self.shutdown_event.set()
+        super().server_close()
+
+
+class LQIRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    @property
+    def lqi_server(self) -> LQIHTTPServer:
+        return self.server  # type: ignore[return-value]
+
+    def _send_json(
+        self,
+        status: int,
+        payload: Any,
+        extra_headers: Optional[Dict[str, str]] = None,
+        *,
+        close_conn: bool = False,
+    ) -> None:
+        body = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+        if close_conn or status in (400, 401, 403, 413, 503):
+            self.close_connection = True
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_empty(self, status: int, extra_headers: Optional[Dict[str, str]] = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+
+    def _check_security(self, allow_when_disabled: bool = False) -> bool:
+        # 1. Block browser CSRF / DNS rebinding via Origin header
+        if self.headers.get("Origin"):
+            self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
+            return False
+
+        # 2. Enforce Bearer token if configured, else loopback-only
+        engine = self.lqi_server.engine
+        token = str(engine.config.get("agent_remote_token", "") or "").strip()
+        client_ip = str(self.client_address[0] if self.client_address else "")
+        is_loopback = client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+        if token:
+            auth = str(self.headers.get("Authorization", "") or "")
+            if not auth.startswith("Bearer "):
+                self._send_json(401, {"ok": False, "error": "unauthorized", "hint": "Provide Authorization: Bearer <token>."})
+                return False
+            supplied = auth[len("Bearer ") :].strip()
+            if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return False
+        elif not is_loopback:
+            self._send_json(403, {"ok": False, "error": "loopback_only"})
+            return False
+
+        # 3. Master kill switch
+        if not allow_when_disabled and not engine.is_mcp_enabled():
+            self._send_json(503, {"ok": False, "error": "agent_mcp_disabled"})
+            return False
+
+        return True
+
+    def _read_json_body(self) -> Tuple[Optional[Any], Optional[str]]:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return None, "invalid_content_length"
+        if length < 0 or length > MAX_BODY_BYTES:
+            return None, "payload_too_large"
+        if length == 0:
+            return {}, None
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8")), None
+        except Exception as exc:
+            return None, f"invalid_json: {exc}"
+
+    def _query_params(self) -> Tuple[str, Dict[str, str]]:
+        parsed = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        flat = {k: v[-1] for k, v in qs.items() if v}
+        return parsed.path, flat
+
+    def _handle_sse(self, max_events: Optional[int] = None) -> None:
+        engine = self.lqi_server.engine
+        q = engine.events.subscribe()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        sent = 0
+        try:
+            init_payload = {
+                "server": SERVER_NAME,
+                "version": SERVER_VERSION,
+                "timestamp": _utc_now_iso(),
+                "writes_enabled": engine.writes_allowed(),
+            }
+            chunk = f"event: connected\ndata: {json.dumps(init_payload)}\n\n".encode("utf-8")
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            sent += 1
+            if max_events is not None and sent >= max_events:
+                return
+
+            while not self.lqi_server.shutdown_event.is_set():
+                try:
+                    item = q.get(timeout=self.lqi_server.sse_keepalive_seconds)
+                    frame = f"event: {item['event']}\ndata: {json.dumps(item)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    sent += 1
+                    if max_events is not None and sent >= max_events:
+                        return
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            engine.events.unsubscribe(q)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path, qs = self._query_params()
+        engine = self.lqi_server.engine
+        host, port = self.lqi_server.server_address[0], self.lqi_server.server_address[1]
+
+        if path == "/.well-known/agent.json":
+            if not self._check_security(allow_when_disabled=True):
+                return
+            self._send_json(200, build_agent_manifest(host, port, engine))
+            return
+
+        if not self._check_security():
+            return
+
+        if path == "/openapi.json":
+            self._send_json(200, build_openapi_spec(host, port))
+            return
+
+        if path == "/mcp":
+            accept = str(self.headers.get("Accept", "") or "")
+            if "text/event-stream" in accept:
+                self._handle_sse()
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "transport": "streamable-http-mcp",
+                    "endpoint": "/mcp",
+                    "methods": ["POST"],
+                    "protocols": sorted(SUPPORTED_PROTOCOLS),
+                },
+            )
+            return
+
+        if path == "/api/v1/events":
+            max_ev = int(qs["once"]) if qs.get("once", "").isdigit() else None
+            self._handle_sse(max_events=max_ev)
+            return
+
+        if path in ("/api/v1/status", "/api/v1/overview"):
+            _, data = engine.tool_overview()
+            if path == "/api/v1/status":
+                data["server"] = {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                    "mode": "streamable_http",
+                    "sse_subscribers": engine.events.subscriber_count(),
+                }
+            self._send_json(200, data)
+            return
+
+        if path == "/api/v1/modules":
+            args: Dict[str, Any] = {
+                "library": qs.get("library", "all"),
+                "prefix": qs.get("prefix", ""),
+                "only_with_sorrys": _parse_bool(qs.get("only_with_sorrys"), False),
+                "sort_by": qs.get("sort_by", "module"),
+            }
+            if qs.get("limit", "").isdigit():
+                args["limit"] = int(qs["limit"])
+            ok, data = engine.tool_list_modules(args)
+            self._send_json(200 if ok else 400, data)
+            return
+
+        if path == "/api/v1/declarations":
+            args = {
+                "query": qs.get("query", ""),
+                "kind": qs.get("kind", "all"),
+                "namespace": qs.get("namespace", ""),
+                "module": qs.get("module", ""),
+                "regex": _parse_bool(qs.get("regex"), False),
+                "case_sensitive": _parse_bool(qs.get("case_sensitive"), False),
+                "only_with_sorrys": _parse_bool(qs.get("only_with_sorrys"), False),
+            }
+            if qs.get("limit", "").isdigit():
+                args["limit"] = int(qs["limit"])
+            ok, data = engine.tool_search_declarations(args)
+            self._send_json(200 if ok else 400, data)
+            return
+
+        if path == "/api/v1/module":
+            args = {
+                "module": qs.get("module", ""),
+                "declaration": qs.get("declaration", ""),
+                "include_line_numbers": _parse_bool(qs.get("include_line_numbers"), True),
+            }
+            if qs.get("start_line", "").isdigit():
+                args["start_line"] = int(qs["start_line"])
+            if qs.get("end_line", "").isdigit():
+                args["end_line"] = int(qs["end_line"])
+            if qs.get("max_lines", "").isdigit():
+                args["max_lines"] = int(qs["max_lines"])
+            ok, data = engine.tool_read_module(args)
+            self._send_json(200 if ok else 404, data)
+            return
+
+        if path == "/api/v1/audit":
+            args = {
+                "module": qs.get("module", ""),
+                "include_escapes": _parse_bool(qs.get("include_escapes"), True),
+                "physproof_closure_only": _parse_bool(qs.get("physproof_closure_only"), False),
+            }
+            ok, data = engine.tool_audit_sorrys_and_axioms(args)
+            self._send_json(200 if ok else 400, data)
+            return
+
+        if path == "/api/v1/graph":
+            args = {
+                "module": qs.get("module", ""),
+                "include_external": _parse_bool(qs.get("include_external"), False),
+                "format": qs.get("format", "json"),
+            }
+            ok, data = engine.tool_import_graph(args)
+            self._send_json(200 if ok else 404, data)
+            return
+
+        if path == "/api/v1/toolchain":
+            _, _, txt = engine.read_resource("lqi://toolchain")
+            self._send_json(200, json.loads(txt))
+            return
+
+        self._send_json(404, {"ok": False, "error": "not_found", "path": path})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path, _ = self._query_params()
+        if not self._check_security():
+            return
+        if path == "/mcp":
+            self._send_empty(204)
+            return
+        self._send_json(404, {"ok": False, "error": "not_found", "path": path})
+
+    def do_POST(self) -> None:  # noqa: N802
+        path, _ = self._query_params()
+        if not self._check_security():
+            return
+
+        body, err = self._read_json_body()
+        if err is not None:
+            status = 413 if err == "payload_too_large" else 400
+            self._send_json(status, {"ok": False, "error": err})
+            return
+
+        engine = self.lqi_server.engine
+
+        if path == "/mcp":
+            if isinstance(body, list):
+                responses = [r for r in (engine.handle_rpc(item) for item in body) if r is not None]
+                if not responses:
+                    self._send_empty(202)
+                    return
+                self._send_json(200, responses, {"MCP-Protocol-Version": "2025-11-25"})
+                return
+            resp = engine.handle_rpc(body)
+            if resp is None:
+                self._send_empty(202)
+                return
+            proto_hdr = "2025-11-25"
+            if isinstance(resp.get("result"), dict) and isinstance(resp["result"].get("protocolVersion"), str):
+                proto_hdr = resp["result"]["protocolVersion"]
+            self._send_json(200, resp, {"MCP-Protocol-Version": proto_hdr})
+            return
+
+        if not isinstance(body, dict):
+            self._send_json(400, {"ok": False, "error": "json_object_required"})
+            return
+
+        rest_tool_map = {
+            "/api/v1/check": "lqi_check_module",
+            "/api/v1/write": "lqi_write_module",
+            "/api/v1/stub": "lqi_append_theorem_stub",
+            "/api/v1/build": "lqi_run_build",
+        }
+        if path in rest_tool_map:
+            ok, payload = engine.execute_tool(rest_tool_map[path], body)
+            self._send_json(200 if ok else 400, payload)
+            return
+
+        if path.startswith("/api/v1/tool/"):
+            tname = path[len("/api/v1/tool/") :].strip("/")
+            ok, payload = engine.execute_tool(tname, body)
+            code = 200 if ok else (404 if payload.get("error") == "unknown_tool" else 400)
+            self._send_json(code, payload)
+            return
+
+        self._send_json(404, {"ok": False, "error": "not_found", "path": path})
+
+
+# ---------------------------------------------------------------------------
+# Stdio Transport (with optional Streamable HTTP proxy)
+# ---------------------------------------------------------------------------
+
+def proxy_to_http_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
+    base_url = os.environ.get("LQI_MCP_URL", "").strip().rstrip("/")
+    if not base_url:
+        return None
+    token = os.environ.get("LQI_MCP_TOKEN", "").strip()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"{base_url}/mcp",
+        data=raw_line.encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        if exc.code in (400, 401, 403, 503):
+            return exc.code, body
+        return None
+    except Exception:
+        return None
+
+
+def serve_stdio(engine: LQIEngine) -> int:
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+
+        proxied = proxy_to_http_mcp(line)
+        if proxied is not None:
+            status, body = proxied
+            if status == 202 or not body.strip():
+                continue
+            sys.stdout.write(body.strip() + "\n")
+            sys.stdout.flush()
+            continue
+
+        try:
+            req = json.loads(line)
+        except Exception as exc:
+            err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.flush()
+            continue
+
+        resp = engine.handle_rpc(req)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def serve_http(engine: LQIEngine, host: str, port: int) -> int:
+    server = LQIHTTPServer((host, port), engine)
+    actual_host, actual_port = server.server_address[0], server.server_address[1]
+    sys.stderr.write(
+        f"[{SERVER_NAME} v{SERVER_VERSION}] Listening on http://{actual_host}:{actual_port} "
+        f"(MCP: /mcp, REST: /api/v1/*, OpenAPI: /openapi.json, SSE: /api/v1/events, repo: {engine.repo_root})\n"
+    )
+    sys.stderr.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Client Configuration Snippets
+# ---------------------------------------------------------------------------
+
+def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
+    script_path = str(Path(__file__).resolve())
+    url = f"http://{host}:{port}/mcp"
+    c = client.lower()
+    if c == "vscode":
+        out: Dict[str, Any] = {"servers": {"lean-quantum-info": {"type": "http", "url": url}}}
+    elif c in ("stdio", "claude"):
+        out = {
+            "mcpServers": {
+                "lean-quantum-info": {
+                    "command": "python3",
+                    "args": [script_path],
+                }
+            }
+        }
+    else:
+        # http, cursor, antigravity, codex
+        out = {"mcpServers": {"lean-quantum-info": {"url": url}}}
+    print(json.dumps(out, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Isolated Self-Test (Zero Mutation to Real Repository or User Config)
+# ---------------------------------------------------------------------------
+
+def _http_call(
+    port: int,
+    method: str,
+    path: str,
+    body: Optional[Any] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Dict[str, str], str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10.0)
+    hdrs = dict(headers or {})
+    raw_body: Optional[bytes] = None
+    if body is not None:
+        raw_body = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    try:
+        conn.request(method, path, body=raw_body, headers=hdrs)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", errors="replace")
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_hdrs, text
+    finally:
+        conn.close()
+
+
+def run_self_test(repo_root: Path) -> int:
+    failures: List[str] = []
+
+    def check(label: str, cond: bool, detail: str = "") -> None:
+        if cond:
+            print(f"[PASS] {label}")
+        else:
+            print(f"[FAIL] {label}" + (f" :: {detail}" if detail else ""))
+            failures.append(label)
+
+    # 1. Read-only MCP protocol + all 7 read tools + 4 resources + 3 prompts against real repo
+    with tempfile.TemporaryDirectory(prefix="lqi_selftest_cfg_") as tmp_cfg_dir:
+        iso_cfg_path = Path(tmp_cfg_dir) / "config.json"
+        ro_cfg = load_runtime_config(
+            config_path=iso_cfg_path,
+            overrides={
+                "repo_root": str(repo_root),
+                "agent_mcp_enabled": True,
+                "agent_allow_writes": False,
+                "agent_remote_token": "",
+            },
+        )
+        ro_engine = LQIEngine(ro_cfg)
+
+        # Protocol version negotiation
+        for pv in ("2024-11-05", "2025-11-25", "2026-01-26"):
+            init_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": pv}})
+            check(f"initialize ({pv})", bool(init_r and init_r["result"]["protocolVersion"] == pv))
+
+        notif_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        check("notifications/initialized returns None", notif_r is None)
+
+        ping_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
+        check("ping", bool(ping_r and ping_r.get("result") == {}))
+
+        tools_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+        tools_list = (tools_r or {}).get("result", {}).get("tools", [])
+        check("tools/list has 10 tools with annotations", len(tools_list) == 10 and all("annotations" in t for t in tools_list))
+
+        res_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
+        res_list = (res_r or {}).get("result", {}).get("resources", [])
+        check("resources/list has 4 resources", len(res_list) == 4)
+        for rspec in res_list:
+            rr = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": rspec["uri"]}})
+            check(f"resources/read {rspec['uri']}", bool(rr and "result" in rr and rr["result"]["contents"]))
+
+        prompts_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 6, "method": "prompts/list", "params": {}})
+        p_list = (prompts_r or {}).get("result", {}).get("prompts", [])
+        check("prompts/list has 3 prompts", len(p_list) == 3)
+        for pname, pargs in (
+            ("explore-quantum-info", {"topic": "MState"}),
+            ("discharge-sorry", {"module": "QuantumInfo.Finite.MState"}),
+            ("epistemic-audit", {"scope": "physproof_closure"}),
+        ):
+            pg = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 7, "method": "prompts/get", "params": {"name": pname, "arguments": pargs}})
+            check(f"prompts/get {pname}", bool(pg and "result" in pg and pg["result"]["messages"]))
+
+        # All 7 read tools on real repo
+        ok_ov, ov = ro_engine.execute_tool("lqi_overview", {})
+        check(
+            "lqi_overview on real repo",
+            ok_ov
+            and ov["totals"]["modules"] >= 50
+            and ov["toolchain"] == "leanprover/lean4:v4.32.2"
+            and ov["physproof_closure"]["axiom_free"]
+            and ov["physproof_closure"]["ssa_sorry_count"] == 0,
+            str(ov.get("physproof_closure")),
+        )
+
+        ok_lm, lm = ro_engine.execute_tool("lqi_list_modules", {"library": "QuantumInfo", "sort_by": "lines", "limit": 20})
+        check("lqi_list_modules", ok_lm and lm["returned"] > 0)
+
+        ok_sd, sd = ro_engine.execute_tool("lqi_search_declarations", {"query": "MState", "kind": "structure"})
+        check("lqi_search_declarations (structure MState)", ok_sd and any(d["name"] == "MState" for d in sd["declarations"]))
+
+        ok_rm, rm = ro_engine.execute_tool("lqi_read_module", {"module": "QuantumInfo.Finite.MState", "declaration": "MState"})
+        check("lqi_read_module (declaration MState)", ok_rm and "structure MState" in rm["content"])
+
+        ok_au, au = ro_engine.execute_tool("lqi_audit_sorrys_and_axioms", {"include_escapes": True})
+        check(
+            "lqi_audit_sorrys_and_axioms (comment-aware)",
+            ok_au and au["summary"]["physproof_closure_axiom_free"] and au["summary"]["axiom_count"] >= 1,
+            str(au.get("summary")),
+        )
+
+        ok_ig, ig = ro_engine.execute_tool("lqi_import_graph", {"module": "QuantumInfo.Finite.Entropy.SSA", "format": "mermaid"})
+        check("lqi_import_graph (SSA + mermaid)", ok_ig and ig["acyclic"] and "QuantumInfo.Finite.Entropy.VonNeumann" in ig["focus"]["direct_imports"] and "flowchart LR" in ig.get("mermaid", ""))
+
+        ok_cm, cm = ro_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo.Finite.Entropy.SSA"})
+        check("lqi_check_module graceful availability check", ok_cm and "required_toolchain" in cm)
+
+        # Verify write gate blocks writes when agent_allow_writes=False
+        ok_wg, wg = ro_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Scratch/Test.lean", "content": "-- noop\n"})
+        check("writes_disabled guardrail blocks lqi_write_module", (not ok_wg) and wg.get("error") == "writes_disabled")
+
+    # 2. Isolated temp workspace copy for WRITE, STUB, SANDBOX, BUILD, and LIVE HTTP/SSE/AUTH tests
+    with tempfile.TemporaryDirectory(prefix="lqi_selftest_ws_") as tmp_ws:
+        ws = Path(tmp_ws)
+        (ws / "lean-toolchain").write_text("leanprover/lean4:v4.32.2\n", encoding="utf-8")
+        (ws / "lakefile.lean").write_text("package «quantumInfo»\nlean_lib QuantumInfo\n", encoding="utf-8")
+        (ws / "lake-manifest.json").write_text(json.dumps({"version": "1.2.0", "packages": []}), encoding="utf-8")
+        (ws / "QuantumInfo").mkdir(parents=True, exist_ok=True)
+        (ws / "QuantumInfo" / "Demo.lean").write_text(
+            "import Mathlib\n\nnamespace Demo\n\ntheorem demo_ok : 2 + 2 = 4 := by rfl\n\nend Demo\n",
+            encoding="utf-8",
+        )
+
+        ws_cfg = load_runtime_config(
+            config_path=ws / ".cfg.json",
+            overrides={
+                "repo_root": str(ws),
+                "agent_mcp_enabled": True,
+                "agent_allow_writes": True,
+                "agent_remote_token": "test-secret-token-1234",
+            },
+        )
+        ws_engine = LQIEngine(ws_cfg)
+
+        # Path traversal & protected file rejections
+        for bad_path in ("../escape.lean", "/etc/passwd.lean", ".git/hooks.lean", "lakefile.lean", "QuantumInfo/Demo.txt"):
+            ok_b, res_b = ws_engine.execute_tool("lqi_write_module", {"path": bad_path, "content": "-- bad\n"})
+            check(f"sandbox rejects '{bad_path}'", not ok_b, str(res_b))
+
+        # Dry run + create + replace_text with backup
+        ok_dr, res_dr = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Scratch.lean", "mode": "create", "content": "theorem s1 : 1 + 1 = 2 := rfl\n", "dry_run": True},
+        )
+        check("lqi_write_module dry_run does not create file", ok_dr and res_dr["dry_run"] and not (ws / "QuantumInfo" / "Scratch.lean").exists())
+
+        ok_cr, res_cr = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Scratch.lean", "mode": "create", "content": "theorem s1 : 1 + 1 = 2 := rfl\n"},
+        )
+        check("lqi_write_module create in temp workspace", ok_cr and (ws / "QuantumInfo" / "Scratch.lean").exists())
+
+        ok_ed, res_ed = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Scratch.lean", "mode": "replace_text", "old_text": "1 + 1 = 2", "new_text": "2 + 2 = 4", "create_backup": True},
+        )
+        check("lqi_write_module replace_text + backup", ok_ed and bool(res_ed.get("backup_path")) and "2 + 2 = 4" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
+
+        # Theorem stub: rejects vacuous True, accepts genuine typed Prop
+        ok_vac, res_vac = ws_engine.execute_tool(
+            "lqi_append_theorem_stub",
+            {"path": "QuantumInfo/Scratch.lean", "name": "bad_stub", "statement": "True"},
+        )
+        check("lqi_append_theorem_stub rejects vacuous True", (not ok_vac) and res_vac.get("error") == "vacuous_statement_rejected")
+
+        ok_st, res_st = ws_engine.execute_tool(
+            "lqi_append_theorem_stub",
+            {
+                "path": "QuantumInfo/Scratch.lean",
+                "name": "entropy_nonneg_stub",
+                "kind": "lemma",
+                "binders": "(n : Nat)",
+                "statement": "0 ≤ n",
+                "docstring": "Non-negativity placeholder.",
+            },
+        )
+        check("lqi_append_theorem_stub appends typed sorry", ok_st and "lemma entropy_nonneg_stub" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
+
+        # Build tool returns structured status gracefully
+        ok_bd, res_bd = ws_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Demo"})
+        check("lqi_run_build graceful check", ok_bd and "targets" in res_bd)
+
+        # Redaction check on lqi://toolchain
+        _, _, tc_txt = ws_engine.read_resource("lqi://toolchain")
+        check("secret token redacted in lqi://toolchain", "test-secret-token-1234" not in tc_txt and "***REDACTED***" in tc_txt)
+
+        # Live Streamable HTTP + REST + OpenAPI + SSE + Security Guardrails on ephemeral port
+        srv = LQIHTTPServer(("127.0.0.1", 0), ws_engine, sse_keepalive_seconds=1.0)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            auth_hdr = {"Authorization": "Bearer test-secret-token-1234"}
+
+            # Unauthenticated rejected when token set
+            st_unauth, _, _ = _http_call(port, "GET", "/api/v1/status")
+            check("HTTP auth rejects missing Bearer token (401)", st_unauth == 401)
+
+            # Browser Origin rejected (403)
+            st_orig, _, _ = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Origin": "https://evil.example"})
+            check("HTTP CSRF blocks Origin header (403)", st_orig == 403)
+
+            # Discovery, OpenAPI, Status, Cache-Control: no-store
+            st_ag, hdr_ag, txt_ag = _http_call(port, "GET", "/.well-known/agent.json", headers=auth_hdr)
+            check("GET /.well-known/agent.json (200 + no-store)", st_ag == 200 and hdr_ag.get("cache-control") == "no-store" and "Lean-QuantumInfo" in txt_ag)
+
+            st_oa, _, txt_oa = _http_call(port, "GET", "/openapi.json", headers=auth_hdr)
+            check("GET /openapi.json (3.1.0)", st_oa == 200 and json.loads(txt_oa).get("openapi") == "3.1.0")
+
+            st_st, _, txt_st = _http_call(port, "GET", "/api/v1/status", headers=auth_hdr)
+            check("GET /api/v1/status", st_st == 200 and json.loads(txt_st).get("ok") is True)
+
+            # Streamable HTTP /mcp initialize + tools/call
+            st_m1, _, txt_m1 = _http_call(
+                port,
+                "POST",
+                "/mcp",
+                body={"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}},
+                headers=auth_hdr,
+            )
+            check("POST /mcp initialize", st_m1 == 200 and json.loads(txt_m1)["result"]["protocolVersion"] == "2026-01-26")
+
+            st_m2, _, txt_m2 = _http_call(
+                port,
+                "POST",
+                "/mcp",
+                body={"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "lqi_overview", "arguments": {}}},
+                headers=auth_hdr,
+            )
+            m2_j = json.loads(txt_m2)
+            check("POST /mcp tools/call structuredContent", st_m2 == 200 and m2_j["result"]["structuredContent"]["ok"] is True)
+
+            # Live SSE endpoint
+            st_sse, hdr_sse, txt_sse = _http_call(port, "GET", "/api/v1/events?once=1", headers=auth_hdr)
+            check("GET /api/v1/events SSE", st_sse == 200 and "text/event-stream" in hdr_sse.get("content-type", "") and "event: connected" in txt_sse)
+
+            # Master kill switch
+            ws_engine.config["agent_mcp_enabled"] = False
+            st_off, _, _ = _http_call(port, "POST", "/mcp", body={"jsonrpc": "2.0", "id": 12, "method": "ping"}, headers=auth_hdr)
+            check("Master kill switch returns 503", st_off == 503)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    if failures:
+        print(f"\nSelf-test FAILED ({len(failures)} failures): {', '.join(failures)}")
+        return 1
+    print("\nAll self-test checks PASSED (zero real repo or user config mutations).")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI Entrypoint
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Lean-QuantumInfo AI-Native MCP, Streamable HTTP, REST, OpenAPI 3.1 & SSE Server"
+    )
+    parser.add_argument("--http", action="store_true", help="Run Streamable HTTP MCP + REST + OpenAPI + SSE server")
+    parser.add_argument("--host", default=os.environ.get("LQI_MCP_HOST", DEFAULT_HOST), help=f"Bind host (default {DEFAULT_HOST})")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("LQI_MCP_PORT", str(DEFAULT_PORT))), help=f"Bind port (default {DEFAULT_PORT})")
+    parser.add_argument("--repo", default=None, help="Override repository root path")
+    parser.add_argument("--token", default=None, help="Optional Bearer token (or set LQI_MCP_TOKEN)")
+    parser.add_argument("--read-only", action="store_true", help="Disable write/build tools (sets agent_allow_writes=false)")
+    parser.add_argument(
+        "--print-config",
+        choices=["http", "stdio", "claude", "cursor", "antigravity", "codex", "vscode"],
+        help="Print ready-to-paste MCP client configuration JSON and exit",
+    )
+    parser.add_argument("--self-test", action="store_true", help="Run isolated self-test suite without mutating repo files")
+    args = parser.parse_args()
+
+    if args.print_config:
+        print_client_config(args.print_config, host=args.host, port=args.port)
+        return
+
+    overrides: Dict[str, Any] = {}
+    if args.repo:
+        overrides["repo_root"] = args.repo
+    if args.token is not None:
+        overrides["agent_remote_token"] = args.token
+    if args.read_only:
+        overrides["agent_allow_writes"] = False
+
+    cfg = load_runtime_config(overrides=overrides)
+    repo_root = Path(cfg["repo_root"]).resolve()
+
+    if args.self_test:
+        sys.exit(run_self_test(repo_root))
+
+    engine = LQIEngine(cfg)
+    if args.http:
+        sys.exit(serve_http(engine, args.host, args.port))
+    sys.exit(serve_stdio(engine))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,168 @@
+# MCP & AI Agent Integration (`lean-quantum-info` v1.0.0)
+
+`lean-quantum-info` ships with a **zero-dependency, Python 3.9+ stdlib AI-native MCP server** (`mcp/lean_quantum_info_mcp.py`) exposing full READ, epistemic audit, safe sandboxed WRITE, theorem-stub generation, and Lean 4 / Lake verification control over the library:
+
+- **Stdio MCP (Default · Zero Dependencies):** `python3 mcp/lean_quantum_info_mcp.py` (macOS / Windows / Linux, zero pip installs; optional transparent proxy when `LQI_MCP_URL` is set)
+- **Streamable HTTP MCP (`--http --port 18438`):** `POST http://127.0.0.1:18438/mcp` (MCP JSON-RPC 2.0, protocol versions `2024-11-05` through `2026-01-26`)
+- **Local REST API v1 + OpenAPI 3.1:** `GET http://127.0.0.1:18438/openapi.json` & `/api/v1/*`
+- **Live Server-Sent Events (SSE):** `GET http://127.0.0.1:18438/api/v1/events`
+- **Agent Discovery Manifest:** `GET http://127.0.0.1:18438/.well-known/agent.json`
+
+---
+
+## 1-Step Client Setup
+
+### Option A — Streamable HTTP MCP (Recommended for Multi-Agent / Shared Local Server)
+
+Start the local loopback daemon:
+```bash
+python3 mcp/lean_quantum_info_mcp.py --http --port 18438
+```
+
+Connect from **Antigravity, Cursor, Claude Code, Codex, Windsurf, or OpenAI Agents SDK**:
+```json
+{
+  "mcpServers": {
+    "lean-quantum-info": {
+      "url": "http://127.0.0.1:18438/mcp"
+    }
+  }
+}
+```
+
+**VS Code (`.vscode/mcp.json`):**
+```json
+{
+  "servers": {
+    "lean-quantum-info": {
+      "type": "http",
+      "url": "http://127.0.0.1:18438/mcp"
+    }
+  }
+}
+```
+
+### Option B — Stdio MCP (Claude Desktop / Zero-Daemon On-Demand)
+
+Works out-of-the-box with zero background daemon and zero pip dependencies:
+```json
+{
+  "mcpServers": {
+    "lean-quantum-info": {
+      "command": "python3",
+      "args": ["/absolute/path/to/lean-quantum-info/mcp/lean_quantum_info_mcp.py"]
+    }
+  }
+}
+```
+
+**CLI Config Generator:**
+```bash
+python3 mcp/lean_quantum_info_mcp.py --print-config http
+python3 mcp/lean_quantum_info_mcp.py --print-config stdio
+python3 mcp/lean_quantum_info_mcp.py --print-config claude
+python3 mcp/lean_quantum_info_mcp.py --print-config cursor
+python3 mcp/lean_quantum_info_mcp.py --print-config antigravity
+python3 mcp/lean_quantum_info_mcp.py --print-config codex
+python3 mcp/lean_quantum_info_mcp.py --print-config vscode
+```
+
+---
+
+## MCP Capabilities
+
+### 10 Tools (with MCP Annotations & `structuredContent`)
+
+| Tool | Read-Only | What It Does |
+|---|---|---|
+| `lqi_overview` | Yes | Repo toolchain (`v4.32.2`), Mathlib pin, module/line/declaration/sorry/axiom totals across `QuantumInfo`/`ClassicalInfo`/`StatMech`, PhysProof 5-module closure summary, and local Lake readiness |
+| `lqi_list_modules` | Yes | List Lean modules filtered by `library`, `prefix`, or `only_with_sorrys`, sorted by `module`, `lines`, `declarations`, or `sorrys` |
+| `lqi_search_declarations` | Yes | Search `theorem`, `lemma`, `def`, `irreducible_def`, `structure`, `class`, `instance`, `abbrev`, `axiom`, `inductive`, and `opaque` declarations by substring or regex with namespace, signature, docstring, and sorry flag |
+| `lqi_read_module` | Yes | Read a module by dot name (e.g. `QuantumInfo.Finite.MState`) or relative `.lean` path, sliced by line range or extracted by exact `declaration` name |
+| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive epistemic scan of `sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
+| `lqi_import_graph` | Yes | Compute direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid `flowchart LR` rendering |
+| `lqi_check_module` | Yes | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status) |
+| `lqi_write_module` | No | Safely create, overwrite, or surgically edit (`replace_text` / `replace_range`) a `.lean` module inside the repo sandbox with `dry_run` diff preview, automatic `.lqi-mcp-backups/` backup, and optional post-write Lean check |
+| `lqi_append_theorem_stub` | No | Append a properly typed `theorem` or `lemma` stub ending in `sorry`, enforcing **typed-sorry-over-weakening** (rejects vacuous `True`, `1 = 1`, etc. and duplicate names) |
+| `lqi_run_build` | No | Trigger `lake build <target>` (including shortcut `target: "physproof_closure"`) with timeout and root-vs-cascade (`bad import`) error breakdown |
+
+### 4 Live Resources (`resources/read`)
+- `lqi://overview` — Live repository summary JSON
+- `lqi://modules` — Complete module index with line/declaration/sorry/import counts
+- `lqi://sorrys` — Full comment-aware epistemic audit JSON
+- `lqi://toolchain` — `lean-toolchain`, `lakefile.lean` libraries, `lake-manifest.json` Mathlib pin, local `elan`/`lake` readiness, and secret-redacted MCP runtime config
+
+### 3 Built-In Prompts (`prompts/get`)
+- `explore-quantum-info` (`topic?`) — Map definitions, theorems, and import dependencies for any quantum information concept
+- `discharge-sorry` (`module`, `declaration?`) — Step-by-step sorry-discharge loop respecting Lean 4.31/4.32 pitfalls without weakening theorem statements
+- `epistemic-audit` (`scope?`) — PhysProof-grade epistemic soundness audit across the full repo or `physproof_closure`
+
+---
+
+## Local REST API v1, OpenAPI 3.1 & SSE
+
+When running `--http --port 18438`:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/mcp` | Streamable HTTP MCP JSON-RPC 2.0 endpoint |
+| `GET` | `/.well-known/agent.json` | Machine-readable agent discovery manifest |
+| `GET` | `/openapi.json` | OpenAPI 3.1.0 schema |
+| `GET` | `/api/v1/status` | Unified repository + server status |
+| `GET` | `/api/v1/overview` | `lqi_overview` |
+| `GET` | `/api/v1/modules` | `lqi_list_modules` (query params: `library`, `prefix`, `only_with_sorrys`, `sort_by`, `limit`) |
+| `GET` | `/api/v1/declarations` | `lqi_search_declarations` (query params: `query`, `kind`, `namespace`, `module`, `regex`, `limit`) |
+| `GET` | `/api/v1/module` | `lqi_read_module` (query params: `module`, `start_line`, `end_line`, `declaration`) |
+| `GET` | `/api/v1/audit` | `lqi_audit_sorrys_and_axioms` (query params: `module`, `include_escapes`, `physproof_closure_only`) |
+| `GET` | `/api/v1/graph` | `lqi_import_graph` (query params: `module`, `include_external`, `format=json\|mermaid`) |
+| `GET` | `/api/v1/toolchain` | `lqi://toolchain` |
+| `GET` | `/api/v1/events` | Real-time `text/event-stream` SSE feed (`connected`, `tool_call`, `module_written`, `theorem_stub_appended`, `check_finished`, `build_finished`) |
+| `POST` | `/api/v1/check` | `lqi_check_module` |
+| `POST` | `/api/v1/write` | `lqi_write_module` |
+| `POST` | `/api/v1/stub` | `lqi_append_theorem_stub` |
+| `POST` | `/api/v1/build` | `lqi_run_build` |
+| `POST` | `/api/v1/tool/<tool_name>` | Invoke any MCP tool directly over REST |
+
+```bash
+# Inspect overview & toolchain status
+curl -s http://127.0.0.1:18438/api/v1/status
+
+# Search for Strong Subadditivity theorems
+curl -s "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
+
+# Run a comment-aware epistemic audit of PhysProof's import closure
+curl -s "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
+
+# Preview a dry-run theorem stub without writing to disk
+curl -s -X POST http://127.0.0.1:18438/api/v1/stub \
+  -H "Content-Type: application/json" \
+  -d '{"path":"QuantumInfo/Scratch/Demo.lean","name":"demo_bound","binders":"(n : Nat)","statement":"0 ≤ n","dry_run":true}'
+
+# Subscribe to live SSE events
+curl -N http://127.0.0.1:18438/api/v1/events
+```
+
+---
+
+## Configuration, Guardrails & Self-Test
+
+Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/config.json` (see [config.example.json](config.example.json)), with environment variable overrides:
+
+| Setting | Env Override | Default | Purpose |
+|---|---|---|---|
+| `repo_root` | `LQI_REPO_ROOT` | Auto-detected | Repository root enforced by path sandbox |
+| `agent_mcp_enabled` | `LQI_MCP_ENABLED` | `true` | Master kill switch (`false` returns `503` on HTTP / error on stdio) |
+| `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (or pass `--read-only`) |
+| `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | Leave empty for loopback-only (`127.0.0.1`); set a strong secret to require constant-time `Authorization: Bearer <token>` |
+| `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
+
+Security guarantees:
+- **Loopback-only by default** (`127.0.0.1:18438`), rejecting non-loopback clients unless `LQI_MCP_TOKEN` / `agent_remote_token` is configured.
+- **Browser CSRF & DNS-rebinding defense:** Any HTTP request carrying an `Origin:` header is rejected with `403 browser_origin_forbidden`; all responses send `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Strict Repository Path Sandbox:** Write tools reject `..` traversal, absolute paths, symlink escapes, non-`.lean` files, `.git/`, `.lake/`, and protected build files (`lakefile.lean`, `lake-manifest.json`, `lean-toolchain`).
+- **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens.
+
+Verify everything end-to-end (isolated temp workspace, zero mutations to real `.lean` files or user config):
+```bash
+python3 mcp/lean_quantum_info_mcp.py --self-test
+```

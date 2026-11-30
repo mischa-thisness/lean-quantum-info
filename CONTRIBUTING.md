@@ -1,0 +1,47 @@
+# Contributing to `lean-quantum-info`
+
+Thank you for contributing to this Lean 4 quantum information formalization fork and its AI-native MCP tooling!
+
+## Fork Scope & Upstream Attribution
+
+This repository (`mischa-thisness/lean-quantum-info`) is an MIT-licensed compatibility fork of [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo) (Copyright (c) 2024 Alex Meiburg and contributors), maintained to keep the **PhysProof** 5-module import closure building cleanly on **Lean `v4.32.2` / Mathlib `v4.32.2`** while providing first-class MCP/REST/SSE tooling for human and AI formalization workflows.
+
+- Preserve the upstream MIT copyright notice in `LICENSE` and file headers intact.
+- General mathematical improvements to `QuantumInfo`, `ClassicalInfo`, or `StatMech` are also great candidates to contribute upstream to `Timeroot/Lean-QuantumInfo`.
+
+---
+
+## Engineering & Formalization Standards
+
+### 1. Keep the PhysProof Import Closure Green
+Before opening a pull request that edits `.lean` files, verify that all five modules in PhysProof's import closure build cleanly on `leanprover/lean4:v4.32.2`:
+
+```bash
+lake exe cache get
+lake build \
+  QuantumInfo.Finite.MState \
+  QuantumInfo.Finite.CPTPMap.Bundled \
+  QuantumInfo.Finite.CPTPMap.CPTP \
+  QuantumInfo.Finite.Entropy.VonNeumann \
+  QuantumInfo.Finite.Entropy.SSA
+```
+
+### 2. Typed-Sorry-Over-Weakening & Epistemic Hygiene
+- **Never weaken a theorem statement** or replace a goal with a vacuous proposition (`True`, `1 = 1`) just to pass compilation.
+- If a sub-lemma cannot yet be discharged, leave an honest typed `sorry` with a concise `-- TODO` explaining what remains.
+- **Zero silent kernel escapes:** Do not introduce `admit`, `sorryAx`, `native_decide`, `unsafe` declarations, `@[implemented_by]`, `@[extern]`, custom `axiom`s inside PhysProof's closure, or `set_option debug.skipKernelTC`.
+- Review [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) for reusable Lean 4.31/4.32 tactic patterns (`simpa ... using!`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).
+
+### 3. MCP & Python Tooling Contributions
+- `mcp/lean_quantum_info_mcp.py` must remain **100% Python 3.9+ stdlib** (zero third-party pip packages).
+- Preserve all security guardrails (loopback default, `Origin:` CSRF block, constant-time Bearer token auth, strict repo-root `.lean` path sandbox, secret redaction).
+- Always run the syntax check and isolated self-test before submitting:
+
+```bash
+python3 -m py_compile mcp/lean_quantum_info_mcp.py
+python3 mcp/lean_quantum_info_mcp.py --self-test
+```
+
+### 4. Privacy & Hygiene
+- Never commit personal hostnames, private LAN/Tailscale IPs, device serials, email addresses, API tokens, or hardcoded user home directory paths.
+- Keep optional local runtime configuration outside the repo in `~/.config/lean-quantum-info/config.json`.

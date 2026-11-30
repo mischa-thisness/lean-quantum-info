@@ -1,0 +1,40 @@
+---
+name: lean-quantum-info
+description: Explore, search, audit, safely edit, scaffold theorem stubs, and type-check the Lean-QuantumInfo Lean 4 formalization library (PhysProof v4.32.2 fork) via zero-dependency MCP (stdio or Streamable HTTP :18438/mcp), REST/OpenAPI, and SSE.
+---
+
+# Lean-QuantumInfo — Portable AI Agent Skill
+
+Use this skill whenever the user wants to explore finite-dimensional quantum information definitions in Lean 4 (`HermitianMat`, `MState`, `CPTPMap`, `VonNeumann`, `SSA`, `SteinsLemma`, `ClassicalInfo`, `StatMech`), search declarations, audit `sorry`s/axioms, inspect module import graphs, scaffold typed theorem stubs, or type-check and build modules with Lake.
+
+## Preferred Control Ladder
+
+1. **MCP First (Fastest & Richest):**
+   - **Stdio (zero daemon, zero pip deps):** `python3 mcp/lean_quantum_info_mcp.py`
+   - **Streamable HTTP:** Start `python3 mcp/lean_quantum_info_mcp.py --http --port 18438` and connect to `http://127.0.0.1:18438/mcp`.
+   - Start unfamiliar sessions with `lqi_overview` (or resource `lqi://overview`) to verify toolchain, library totals, and local Lake readiness.
+2. **Local REST API / OpenAPI / SSE (Non-MCP Agents):**
+   - Discover capabilities at `GET http://127.0.0.1:18438/.well-known/agent.json` and schema at `GET http://127.0.0.1:18438/openapi.json`.
+   - Query `GET /api/v1/status`, `/api/v1/modules`, `/api/v1/declarations`, `/api/v1/module`, `/api/v1/audit`, `/api/v1/graph`, or subscribe to `GET /api/v1/events`.
+   - Invoke any tool via `POST http://127.0.0.1:18438/api/v1/tool/<tool_name>`.
+3. **Direct Lake CLI Fallback (when toolchain `v4.32.2` + `.lake` cache are installed):**
+   - Build PhysProof's 5-module closure:
+     `lake build QuantumInfo.Finite.MState QuantumInfo.Finite.CPTPMap.Bundled QuantumInfo.Finite.CPTPMap.CPTP QuantumInfo.Finite.Entropy.VonNeumann QuantumInfo.Finite.Entropy.SSA`
+
+## High-Signal Tool Selection
+
+- **Orient in 1 call:** `lqi_overview`
+- **Find definitions/theorems fast:** `lqi_search_declarations(query="...", kind="theorem"|"def"|"structure", namespace="...")`
+- **Read exact declaration body without loading 1,400-line files:** `lqi_read_module(module="QuantumInfo.Finite.MState", declaration="MState")`
+- **Epistemic soundness audit:** `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only=false)`
+- **Dependency analysis & diagrams:** `lqi_import_graph(module="QuantumInfo.Finite.Entropy.SSA", format="mermaid")`
+- **Preview before editing:** `lqi_write_module(path="...", mode="replace_text", old_text="...", new_text="...", dry_run=true)`
+- **Scaffold honest open theorems:** `lqi_append_theorem_stub(path="...", name="...", binders="...", statement="...")`
+- **Type-check or build:** `lqi_check_module(module="...")` / `lqi_run_build(target="physproof_closure")`
+
+## Safety & Epistemic Guardrails
+
+- **Typed-Sorry-Over-Weakening:** Never weaken a theorem's statement or substitute vacuous `True` / `1 = 1` goals to silence Lean errors. `lqi_append_theorem_stub` rejects vacuous statements automatically.
+- **Preview Before Mutating:** Use `dry_run: true` on `lqi_write_module` before overwriting existing proofs, and keep `create_backup: true` enabled.
+- **Respect Sandbox Boundaries:** Never attempt to bypass the repo-root `.lean` sandbox or modify `lean-toolchain`, `lakefile.lean`, or `lake-manifest.json` unless explicitly requested by the maintainer.
+- **Respect Local Lake Cache Checks:** Do not pass `force_run: true` to `lqi_check_module` or `lqi_run_build` when `.lake/packages` is missing unless the user wants Lake to download Mathlib over the network.

@@ -1,3 +1,7 @@
 /build
 /lake-packages/*
 /.lake/*
+__pycache__/
+*.py[cod]
+/.lqi-mcp-backups/
+.DS_Store

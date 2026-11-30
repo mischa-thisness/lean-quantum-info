@@ -1,47 +1,254 @@
-# Quantum Information in Lean
+# Quantum Information in Lean (`lean-quantum-info`)
+
+[![Lean 4](https://img.shields.io/badge/Lean-v4.32.2-3B82F6?style=flat-square)](lean-toolchain)
+[![Mathlib](https://img.shields.io/badge/Mathlib-v4.32.2-2563EB?style=flat-square)](lake-manifest.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
+[![Zero Deps](https://img.shields.io/badge/MCP%20Runtime-Python%203.9%2B%20Stdlib-16A34A?style=flat-square)](mcp/lean_quantum_info_mcp.py)
+
+Finite-dimensional quantum information theory, classical information theory, and statistical mechanics formalized in **Lean 4** — maintained as the **PhysProof Lean `v4.32.2` compatibility fork** of [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo) with a **zero-dependency AI-native MCP, Streamable HTTP, REST, OpenAPI 3.1, and SSE server**.
+
+[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#security-model) · [Upstream Overview & Attribution](#quantum-information-in-lean-upstream-overview)
+
+Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 2024 Alex Meiburg).
+
+---
+
+## Highlights
+
+- **AI-Native / Full MCP Controllability (Zero Pip Dependencies):**
+  - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.9+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
+  - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, comment-aware epistemic auditing (`sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (enforcing typed-sorry-over-weakening), and Lake type-checking/builds.
+  - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
+  - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, optional constant-time Bearer token (`LQI_MCP_TOKEN`), master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
+- **PhysProof `v4.32.2` Compatibility Fork:**
+  - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
+  - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — build clean on `v4.32.2` (0 errors, 0 custom axioms in the 45-module transitive closure, 0 `sorry`s in `SSA.lean`; the nine public SSA theorems depend only on `propext`, `Classical.choice`, `Quot.sound`).
+- **Rich Formalized Quantum Information Library:**
+  - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and Generalized Quantum Stein's Lemma.
+
+---
+
+## AI Agent & MCP Integration
+
+Any AI coding or theorem-proving agent (Antigravity, Claude Code, Claude Desktop, Cursor, Codex, VS Code, Windsurf, OpenAI Agents SDK) can inspect, audit, scaffold, edit, and type-check this library with zero pip installs.
+
+### 1-Step MCP Connection
+
+**Option A — Stdio MCP (Recommended · Zero Background Daemon · Zero Dependencies):**
+```json
+{
+  "mcpServers": {
+    "lean-quantum-info": {
+      "command": "python3",
+      "args": ["/absolute/path/to/lean-quantum-info/mcp/lean_quantum_info_mcp.py"]
+    }
+  }
+}
+```
+
+**Option B — Streamable HTTP MCP + REST + SSE (`http://127.0.0.1:18438/mcp`):**
+Start the loopback HTTP daemon:
+```bash
+python3 mcp/lean_quantum_info_mcp.py --http --port 18438
+```
+Connect your MCP client:
+```json
+{
+  "mcpServers": {
+    "lean-quantum-info": {
+      "url": "http://127.0.0.1:18438/mcp"
+    }
+  }
+}
+```
+For **VS Code** (`.vscode/mcp.json`), use `"servers": { "lean-quantum-info": { "type": "http", "url": "http://127.0.0.1:18438/mcp" } }`.
+
+**CLI Config Generators:**
+```bash
+python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|antigravity|codex|vscode]
+```
+
+### MCP Tools, Resources & Prompts
+
+| Tool | Read-Only | Purpose |
+|---|---|---|
+| `lqi_overview` | Yes | Toolchain, Mathlib pin, module/line/declaration/sorry/axiom totals, PhysProof closure health, local Lake readiness |
+| `lqi_list_modules` | Yes | List Lean modules across `QuantumInfo`/`ClassicalInfo`/`StatMech` with lines, declarations, sorrys, and imports |
+| `lqi_search_declarations` | Yes | Search `theorem`, `lemma`, `def`, `structure`, `class`, `instance`, `abbrev`, `axiom`, `inductive`, `opaque` by substring or regex |
+| `lqi_read_module` | Yes | Read a module by dot name or relative path, line slice, or exact `declaration` body + docstring |
+| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive scan of `sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
+| `lqi_import_graph` | Yes | Direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid graph |
+| `lqi_check_module` | Yes | Invoke `lake env lean <file>` with structured `file:line:col` diagnostics or clean toolchain availability report |
+| `lqi_write_module` | No | Sandboxed create/overwrite/`replace_text`/`replace_range` on `.lean` files with `dry_run` diff preview, backup, and optional Lean verification |
+| `lqi_append_theorem_stub` | No | Append a typed `theorem`/`lemma` stub ending in `sorry` (enforces typed-sorry-over-weakening; rejects vacuous `True` / `1 = 1`) |
+| `lqi_run_build` | No | Run `lake build <target>` (including `target="physproof_closure"`) with timeout and root-vs-cascade error counts |
+
+- **4 Live Resources (`resources/read`):** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain` *(secrets automatically redacted)*.
+- **3 Built-In Prompts (`prompts/get`):** `explore-quantum-info`, `discharge-sorry`, `epistemic-audit`.
+
+### Local REST API v1, OpenAPI 3.1 & Real-Time SSE
+
+When running `python3 mcp/lean_quantum_info_mcp.py --http --port 18438`:
+- **Discovery & Live Stream:** `GET /.well-known/agent.json`, `GET /openapi.json`, `GET /api/v1/status`, `GET /api/v1/modules`, `GET /api/v1/declarations`, `GET /api/v1/module`, `GET /api/v1/audit`, `GET /api/v1/graph`, `GET /api/v1/toolchain`, `GET /api/v1/events` (`text/event-stream` SSE).
+- **Actions (`POST`):** `/api/v1/check`, `/api/v1/write`, `/api/v1/stub`, `/api/v1/build`, `/api/v1/tool/<tool_name>`.
+
+```bash
+# Inspect live repository overview & toolchain status
+curl -s http://127.0.0.1:18438/api/v1/status
+
+# Search declarations for Strong Subadditivity
+curl -s "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
+
+# Run comment-aware epistemic audit
+curl -s "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
+
+# Subscribe to real-time SSE events
+curl -N http://127.0.0.1:18438/api/v1/events
+```
+
+See [mcp/README.md](mcp/README.md) for complete schemas, Bearer token auth, and self-test instructions (`python3 mcp/lean_quantum_info_mcp.py --self-test`).
+
+---
+
+## Fork Provenance & PhysProof Compatibility
+
+This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/Lean-QuantumInfo) and updates the toolchain to **`leanprover/lean4:v4.32.2`** (with Mathlib `v4.32.2` pinned in [lake-manifest.json](lake-manifest.json)) so downstream **PhysProof** formalizations compile reproducibly.
+
+- **Green on `v4.32.2` (PhysProof 5-module closure):**
+  - `QuantumInfo.Finite.MState`
+  - `QuantumInfo.Finite.CPTPMap.Bundled`
+  - `QuantumInfo.Finite.CPTPMap.CPTP`
+  - `QuantumInfo.Finite.Entropy.VonNeumann`
+  - `QuantumInfo.Finite.Entropy.SSA`
+- **Out-of-closure upstream debt:** Five files outside PhysProof's import closure (`Finite/Entropy/Relative.lean`, `ForMathlib/LimSupInf.lean`, `Finite/POVM.lean`, `Finite/Qubit/Basic.lean`, `Finite/Ensemble.lean`) still carry pre-existing `v4.31`/`v4.32` breakage documented in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
+
+---
+
+## Quick Start
+
+### Build the PhysProof Closure (Lean `v4.32.2`)
+
+Requires [elan](https://elan.lean-lang.org) (`lean` / `lake`):
+
+```bash
+git clone https://github.com/mischa-thisness/lean-quantum-info.git
+cd lean-quantum-info
+
+# Download precompiled Mathlib v4.32.2 oleans
+lake exe cache get
+
+# Build the verified PhysProof 5-module closure
+lake build \
+  QuantumInfo.Finite.MState \
+  QuantumInfo.Finite.CPTPMap.Bundled \
+  QuantumInfo.Finite.CPTPMap.CPTP \
+  QuantumInfo.Finite.Entropy.VonNeumann \
+  QuantumInfo.Finite.Entropy.SSA
+```
+
+### Run & Self-Test the MCP Server (Zero Pip Dependencies)
+
+Requires Python 3.9+ (does not require Lean installed for read/search/audit/graph/write tools):
+
+```bash
+# Run isolated end-to-end verification (zero mutations to repo files)
+python3 mcp/lean_quantum_info_mcp.py --self-test
+
+# Start local Streamable HTTP MCP + REST + OpenAPI + SSE server
+python3 mcp/lean_quantum_info_mcp.py --http --port 18438
+```
+
+---
+
+## Repository Layout
+
+```text
+lean-quantum-info/
+├── QuantumInfo.lean              # Top-level QuantumInfo root module
+├── QuantumInfo/
+│   ├── Finite/                   # Braket, MState, CPTPMap, Distance, Entropy (VonNeumann, SSA, DPI, Relative), POVM, Pinching, ResourceTheory (SteinsLemma)
+│   ├── ForMathlib/               # HermitianMat (CFC, Inner, LogExp, Order, Proj, Rpow, Schatten, Sqrt, Trace), Majorization, SionMinimax, Matrix, Tactic/Commutes
+│   ├── InfiniteDim/              # Minimal infinite-dimensional sketch
+│   └── Regularized.lean          # SupRegularized / InfRegularized limits
+├── ClassicalInfo.lean            # Top-level ClassicalInfo root module
+├── ClassicalInfo/                # Prob, Distribution, Entropy, Channel, Capacity
+├── StatMech.lean                 # Top-level StatMech root module
+├── StatMech/                     # Hamiltonian, IdealGas, ThermoQuantities
+├── mcp/
+│   ├── lean_quantum_info_mcp.py  # Zero-dependency Python 3.9+ stdlib MCP + HTTP + REST + OpenAPI + SSE server
+│   ├── config.example.json       # Optional ~/.config/lean-quantum-info/config.json schema
+│   └── README.md                 # MCP client setup, tool/resource/prompt schemas & guardrails
+├── skills/
+│   └── lean-quantum-info/SKILL.md # Portable cross-agent skill definition
+├── DOC.md                        # Comprehensive mathematical & Lean definition reference
+├── LEAN-4.31-MIGRATION.md        # Lean v4.30 -> v4.31 -> v4.32.2 migration notes & fix patterns
+├── TODO.md                       # Mapping against Mark Wilde's Quantum Information Theory
+├── llms.txt                      # Machine-readable AI discovery index
+├── AGENTS.md                     # Developer / coding-agent quick context
+├── SECURITY.md                   # Security & epistemic soundness policy
+├── CONTRIBUTING.md               # Contribution guidelines
+├── lakefile.lean                 # Lake package & library targets
+├── lake-manifest.json            # Pinned Mathlib v4.32.2 dependency manifest
+├── lean-toolchain                # Pinned Lean v4.32.2 toolchain
+└── LICENSE                       # MIT License (Alex Meiburg)
+```
+
+---
+
+## Configuration & Security Model
+
+- **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.9+ standard library. Optional configuration lives strictly outside the repo in `~/.config/lean-quantum-info/config.json` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
+- **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, supports constant-time Bearer token auth (`LQI_MCP_TOKEN`), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
+- See [SECURITY.md](SECURITY.md) for full details.
+
+---
+
+## Quantum Information in Lean (Upstream Overview)
 
 This repository aims to contain definitions and proofs of basic ideas in quantum information theory. Some major goals, in rough order of difficulty, would be:
  * Defining most notions of "distance", "entropy", "information", "capacity" that occur in the literature.
  * Showing that these reflect the classical notions where applicable
-   * For instance, that if you embed a clasical probability distribution as a quantum mixed state, then the _classical_ conditional entropy and the _quantum_ conditional entropy are the same number.
+   * For instance, that if you embed a classical probability distribution as a quantum mixed state, then the _classical_ conditional entropy and the _quantum_ conditional entropy are the same number.
  * Strong sub-additivity of von Neumann entropy
  * Holevo's theorem
  * The [LSD theorem](https://en.wikipedia.org/wiki/Quantum_capacity#Hashing_bound_for_Pauli_channels) on quantum capacity
  * Non-additivity of quantum capacity
 
-All of this will be done only in the theory finite-dimensional Hilbert spaces. Reasons:
+All of this will be done only in the theory of finite-dimensional Hilbert spaces. Reasons:
 * Most quantum information theory is done in this setting anyway. Not to say that the infinite-dimensional work isn't important, just that this is what more researchers spend their time thinking about.
 * Infinite-dimensional quantum theory can be [weirdly behaved](https://en.wikipedia.org/wiki/Connes_embedding_problem).
 * Dealing with infinite-dimensional quantum theory is just hard. You need e.g. trace-class operators, CTC functions, and people often can't even agree on the definitions. (For instance, does a mixed state necessarily have a finite spectrum? I've seen it both ways.)
 
 Most stuff is in the `QuantumInfo/Finite` folder. There was a _tiny_ bit of infinite-dimensional theory in the `QuantumInfo/InfiniteDim` folder, but it's mostly been cleared out.
 
-The docgen is available on [my website](https://ohaithe.re/Lean-QuantumInfo/QuantumInfo.html), hopefully I remember to keep it well synced.
+The upstream docgen is available on [Alex Meiburg's website](https://ohaithe.re/Lean-QuantumInfo/QuantumInfo.html).
 
 [comment]: # (Note to self, instructions for building docs: `rm -rf .lake/build/doc/QuantumInfo* .lake/build/doc/ClassicalInfo*; lake -R -Kenv=dev build ClassicalInfo:docs QuantumInfo:doc`. In order to view them, `cd .lake/build/doc; python3 -m http.server`.)
 
-Docmentation of the main definitions can be found at [DOC.md](./DOC.md). A majority of the work will be outlining the major definitions and theorems from Mark Wilde's _Quantum Information Theory_. A correspondence to the definitions and theorems (in the form of a todo-list) are in [TODO](./TODO.md)
+Documentation of the main definitions can be found at [DOC.md](./DOC.md). A majority of the work outlines the major definitions and theorems from Mark Wilde's _Quantum Information Theory_. A correspondence to the definitions and theorems (in the form of a todo-list) is in [TODO.md](./TODO.md).
 
-# Major Goal: Generalized Quantum Stein's Lemma
+### Major Goal: Generalized Quantum Stein's Lemma
 
-At the moment, the major goal of this repository is completing a proof of the [Generalized Quantum Stein's Lemma](https://arxiv.org/abs/2408.02722v1), following the proof in that link. The first milestone will be to formalize all the arguments _in that paper_ (while relying on standard or "obvious" results), and then the second milestone will be filling in all those other results so that the whole theorem is sorry-free. The first milestone is, at the moment (October 2025), quite close.
+A major upstream goal of this repository is completing a proof of the [Generalized Quantum Stein's Lemma](https://arxiv.org/abs/2408.02722v1), following the proof in that link. The first milestone is formalizing all the arguments _in that paper_ (while relying on standard or "obvious" results), and the second milestone is filling in all those other results so that the whole theorem is sorry-free.
 
-See our report on the project at [this link](https://arxiv.org/abs/2510.08672).
+See the upstream project report at [arXiv:2510.08672](https://arxiv.org/abs/2510.08672).
 
-# Stats
+### Library Stats (Current `v4.32.2` Fork)
 
-As of Sept 29 2025:
- * 1059 Theorems <!-- git grep -E "(^| )(theorem|instance|lemma) " | grep ".lean:" | wc -l -->
- * 248 Definitions <!-- git grep -E "(^| )(def|abbrev|irreducible_def) " | grep ".lean:" | wc -l -->
- * 13992 Lines of Code <!-- git ls-files | grep '\.lean' | xargs wc -l -->
+Measured via `lqi_overview` across all tracked `.lean` modules (excluding `lakefile.lean`):
+ * **82 Modules** (`QuantumInfo`: 71, `ClassicalInfo`: 7, `StatMech`: 4)
+ * **29,437 Lines of Lean 4 Code**
+ * **2,110 Declarations** (`1,298` theorems, `308` lemmas, `307` defs, `147` instances, `21` structures, `16` abbrevs, `11` classes, `1` opaque, `1` custom axiom `sandwichedRenyiEntropy_DPI_ax` outside PhysProof's closure)
+ * **0 custom axioms** across PhysProof's 45-module transitive import closure (**0 `sorry`s** in `QuantumInfo.Finite.Entropy.SSA`)
 
-This doesn't include various code snippets that have been upstreamed to Mathlib.
+*(Upstream snapshot as of Sept 29, 2025: 1,059 theorems/lemmas/instances, 248 definitions, 13,992 LOC — not including snippets upstreamed to Mathlib.)*
 
-# Attribution
+### Attribution
 
-This repository is released under the MIT License, as found in the [LICENSE](./LICENSE) file. Please cite as:
+This repository is released under the MIT License, as found in the [LICENSE](./LICENSE) file. Please cite the upstream library as:
 
-```
+```bibtex
 @misc{meiburg2024quantuminfo,
   author = {Meiburg, Alex},
   title = {Quantum Information in Lean},
@@ -51,4 +258,4 @@ This repository is released under the MIT License, as found in the [LICENSE](./L
   howpublished = {\url{https://github.com/Timeroot/Lean-QuantumInfo}},
 }
 ```
-or cite [the report](https://arxiv.org/abs/2510.08672) for the Stein's Lemma work in particular. Thanks to all contributors, especially Leonardo Lessa and Rodolfo Soldati.
+or cite [the report](https://arxiv.org/abs/2510.08672) for the Stein's Lemma work in particular. Thanks to all upstream contributors, especially Alex Meiburg, Leonardo Lessa, and Rodolfo Soldati.

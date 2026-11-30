@@ -1,0 +1,7 @@
+{
+  "repo_root": "",
+  "agent_mcp_enabled": true,
+  "agent_allow_writes": true,
+  "agent_remote_token": "",
+  "lake_timeout_seconds": 120
+}
