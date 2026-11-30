@@ -1,3 +1,9 @@
+<!-- sovereign-studio:hero:start -->
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="Lean QuantumInfo — FORMAL QUANTUM INFORMATION" width="100%" />
+</p>
+<!-- sovereign-studio:hero:end -->
+
 # Quantum Information in Lean (`lean-quantum-info`)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/lean-quantum-info?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info/releases)
@@ -169,6 +175,16 @@ python3 mcp/lean_quantum_info_mcp.py --self-test
 # Start local Streamable HTTP MCP + REST + OpenAPI + SSE server
 python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 ```
+
+---
+
+<!-- sovereign-studio:arch:start -->
+## Architecture & Signal Flow
+
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="Lean QuantumInfo Architecture & Signal Flow" width="100%" />
+</p>
+<!-- sovereign-studio:arch:end -->
 
 ---
 
