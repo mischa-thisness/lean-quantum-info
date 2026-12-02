@@ -1025,12 +1025,32 @@ private theorem EquationS88 (ρ : MState (H i)) (σ : (n : ℕ) → ↑IsFree) {
   ring_nf
   rw [← ENNReal.toReal_eq_toReal_iff' (by finiteness) (by finiteness)]
   rw [ENNReal.toReal_ofReal]; swap
-  · -- TODO: Lean 4.30 ring_nf normalization change broke add_assoc chain
-    -- The v4.30 ring_nf normalizes ⟪↑(state), P⟫ form (not ⟪state.M, P⟫)
-    -- and flattens (a - a*b) into a*(1-b), breaking the original manual proof.
-    -- Needs MState.exp_val_le_one, HermitianMat.projLE_le_one, inner_ge_zero,
-    -- inner_mono with hE2, and nlinarith.
-    sorry
+  · -- The sum is R1 (1 - ⟪ρ, P1⟫) + ε2 (1 - ⟪ρ, P2⟫) + (⟪ρ, P1⟫ - ⟪ρ, P2⟫) (R2 + ε₀) + ⟪ρ, P2⟫ c'.
+    -- (Upstream proved this by a manual `add_assoc` chain that Lean 4.30's `ring_nf` broke.)
+    have ha1 : ⟪(ℰ n (ρ ⊗ᵣ^[n])).M, P1 ε2 n⟫ ≤ 1 := by
+      apply MState.exp_val_le_one
+      apply HermitianMat.projLE_le_one
+    have hb1 : ⟪(ℰ n (ρ ⊗ᵣ^[n])).M, P2 ε2 n⟫ ≤ 1 := by
+      apply MState.exp_val_le_one
+      apply HermitianMat.projLE_le_one
+    have hb0 : 0 ≤ ⟪(ℰ n (ρ ⊗ᵣ^[n])).M, P2 ε2 n⟫ := by
+      apply HermitianMat.inner_ge_zero
+      · apply MState.nonneg
+      · apply HermitianMat.projLE_nonneg
+    have hba : ⟪(ℰ n (ρ ⊗ᵣ^[n])).M, P2 ε2 n⟫ ≤ ⟪(ℰ n (ρ ⊗ᵣ^[n])).M, P1 ε2 n⟫ := by
+      apply HermitianMat.inner_mono
+      · apply MState.nonneg
+      · unfold P1 P2
+        rw [← sub_nonneg]
+        change 0 ≤ E2 ε2 n
+        exact hE2 ε2 n
+    have hR1nn : 0 ≤ (R1 ρ ε).toReal := ENNReal.toReal_nonneg
+    have hR2nn : 0 ≤ (R2 ρ σ).toReal := ENNReal.toReal_nonneg
+    have hc' : 0 ≤ c' ε2 n := by
+      have : (R2 ρ σ).toReal + ε₀ + ε2 ≤ c' ε2 n := le_max_right _ _
+      linarith
+    nlinarith [mul_nonneg hR1nn (sub_nonneg.2 ha1), mul_nonneg hε2.le (sub_nonneg.2 hb1),
+      mul_nonneg (sub_nonneg.2 hba) (add_nonneg hR2nn hε₀.le), mul_nonneg hb0 hc']
   repeat rw [ENNReal.toReal_add (by finiteness) (by finiteness)]
   rw [ENNReal.toReal_mul, ENNReal.toReal_mul]
   rw [ENNReal.toReal_sub_of_le ?_ (by finiteness)]; swap
@@ -1513,13 +1533,9 @@ private theorem EquationS62
         unfold E1 E2 E3
         simp [inner_sub_right]
         ring_nf
-        -- TODO: Lean 4.30 ring_nf normalization change broke EquationS88 unification
-        -- The v4.30 ring_nf normalizes the LHS differently than EquationS88's internal ring_nf.
-        -- EquationS88's conclusion groups (ε2 - ε2 * ⟪...⟫) while v4.30 flattens to
-        -- ε2 - ε2 * ⟪...⟫. Also beta-reduction of let-bound P1/P2 differs.
-        -- Fix: either modify EquationS88 to normalize consistently with v4.30,
-        -- or use `convert` with careful `congr`/`ring` decomposition.
-        sorry
+        convert EquationS88 ρ σ ?_ ?_ ?_ ?_ m ?_ ?_ ?_ ?_ ?_ ?_ ε2 n ?_ ?_ ?_ using 2
+        · ring
+        all_goals assumption
 
   clear hE_pos
 
@@ -1547,12 +1563,30 @@ private theorem EquationS62
       specialize hliminfP1 ⟨x, hx.le⟩ hx
       apply ENNReal.ofReal_mono at hliminfP1
       convert ← hliminfP1 using 1
-      dsimp
-      -- TODO: Lean 4.30 NNReal anonymous constructor coercion change
-      -- In v4.30, ⟨val, proof⟩ : NNReal elaborates as Subtype.mk, not NNReal.mk,
-      -- so rw [← ENNReal.ofReal_eq_coe_nnreal] fails to match the pattern.
-      -- Need to bridge ↑⟨val, h⟩ to ENNReal.ofReal val for map_liminf_of_continuousAt.
-      sorry
+      case e'_2 => rfl
+      case e'_4 => first | rfl | simp [Prob.coe_one_minus]
+      case e'_3 =>
+      try dsimp only
+      conv =>
+        enter [2, 1, n]
+        erw [← ENNReal.ofReal_eq_coe_nnreal]
+      refine ENNReal.ofReal_mono.map_liminf_of_continuousAt _ ?_ ?_ ?_
+      · apply ENNReal.continuous_ofReal.continuousAt
+      · use 1
+        simp only [Filter.eventually_map, Filter.eventually_atTop,
+          forall_exists_index]
+        intro a x hx
+        apply (hx x le_rfl).trans
+        rw [← (ℰ x (ρ ⊗ᵣ^[x])).tr, ← HermitianMat.one_inner]
+        apply HermitianMat.inner_mono' (ℰ x (ρ ⊗ᵣ^[x])).nonneg
+        apply HermitianMat.projLE_le_one
+      · use 0
+        simp only [Filter.eventually_map, Filter.eventually_atTop]
+        use 0
+        intro _ _
+        apply HermitianMat.inner_ge_zero
+        · apply HermitianMat.projLE_nonneg
+        · apply MState.nonneg
     · have hlimsupP2' ε2 (hε2 : 0 < ε2) :
           Filter.atTop.limsup (fun n ↦ ⟪P2 ε2 n, ℰ n (ρ ⊗ᵣ^[n])⟫) = 0 := by
         apply le_antisymm
@@ -2078,7 +2112,6 @@ theorem limit_hypotesting_eq_limit_rel_entropy (ρ : MState (H i)) (ε : Prob) (
 /--
 info: 'SteinsLemma.limit_hypotesting_eq_limit_rel_entropy' depends on axioms: [propext,
  sandwichedRenyiEntropy_DPI_ax,
- sorryAx,
  Classical.choice,
  Quot.sound]
 -/
