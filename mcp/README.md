@@ -126,7 +126,7 @@ When running `--http --port 18438` (every request needs `Authorization: Bearer <
 | `GET` | `/.well-known/agent.json` | Machine-readable agent discovery manifest |
 | `GET` | `/openapi.json` | OpenAPI 3.1.0 schema |
 | `GET` | `/api/v1/status` | Unified repository + server status |
-| `GET` | `/api/v1/identity` | Token-bound identity challenge (`nonce` query param; no bearer token needed, returns only `HMAC-SHA256(token, nonce)`) |
+| `GET` | `/api/v1/identity` | Token-bound identity challenge (`nonce` query param; no bearer token needed, returns only the server's socket address and `HMAC-SHA256(token, nonce + address)`) |
 | `GET` | `/api/v1/overview` | `lqi_overview` |
 | `GET` | `/api/v1/modules` | `lqi_list_modules` (query params: `library`, `prefix`, `only_with_sorrys`, `sort_by`, `limit`) |
 | `GET` | `/api/v1/declarations` | `lqi_search_declarations` (query params: `query`, `kind`, `namespace`, `module`, `regex`, `limit`) |

@@ -447,9 +447,28 @@ def is_loopback_host(host: Optional[str]) -> bool:
 IDENTITY_NONCE_RX = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 
-def identity_proof(token: str, nonce: str) -> str:
-    """Token-bound answer to an identity challenge; only a holder of the token can produce it."""
-    return hmac.new(token.encode("utf-8"), b"lqi-identity-v1:" + nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+def identity_proof(token: str, nonce: str, address: str) -> str:
+    """Token-bound answer to an identity challenge; only a holder of the token can produce it.
+
+    ``address`` is the server's own socket address for the connection (see
+    :func:`sockaddr_label`). Binding it in means a process that squats another
+    address (e.g. [::1]:<port> while the server listens on 127.0.0.1:<port>, both
+    reached via "localhost") cannot relay the challenge to the real server and pass.
+    """
+    msg = b"lqi-identity-v2:" + nonce.encode("utf-8") + b"|" + address.encode("utf-8")
+    return hmac.new(token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def sockaddr_label(sockaddr: Any) -> str:
+    """Canonical "ip:port" / "[ipv6]:port" for a socket address tuple (IPv4-mapped IPv6 shown as IPv4)."""
+    try:
+        ip = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+        port = int(sockaddr[1])
+    except (ValueError, TypeError, IndexError):
+        return ""
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return f"[{ip.compressed}]:{port}" if ip.version == 6 else f"{ip}:{port}"
 
 
 def _parse_host_list(val: Any) -> List[str]:
@@ -2515,7 +2534,7 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
             },
             "/api/v1/identity": {
                 "get": {
-                    "summary": "Token-bound identity challenge (no bearer token required): returns HMAC-SHA256(token, 'lqi-identity-v1:' + nonce)",
+                    "summary": "Token-bound identity challenge (no bearer token required): returns the server's socket address and HMAC-SHA256(token, 'lqi-identity-v2:' + nonce + '|' + address)",
                     "security": [],
                     "parameters": [{"name": "nonce", "in": "query", "required": True, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}}],
                     "responses": {"200": {"description": "Identity proof JSON"}, "400": {"description": "Invalid nonce"}},
@@ -2835,7 +2854,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/identity":
             # Token-bound identity challenge: lets a client (the stdio proxy) confirm it is
             # talking to the real server BEFORE it sends the bearer token. Reveals nothing
-            # but HMAC(token, client nonce); Host and Origin checks still apply.
+            # but HMAC(token, client nonce + this connection's server address); Host and Origin checks still apply.
             if not self._check_security(allow_when_disabled=True, require_token=False):
                 return
             nonce = qs.get("nonce", "")
@@ -2843,7 +2862,14 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "invalid_nonce", "hint": "nonce must be 16-128 URL-safe characters"})
                 return
             token = str(engine.config.get("agent_remote_token", "") or "")
-            self._send_json(200, {"ok": True, "server": SERVER_NAME, "proof": identity_proof(token, nonce)})
+            try:
+                local_addr = sockaddr_label(self.connection.getsockname())
+            except OSError:
+                local_addr = ""
+            self._send_json(
+                200,
+                {"ok": True, "server": SERVER_NAME, "address": local_addr, "proof": identity_proof(token, nonce, local_addr)},
+            )
             return
 
         if not self._check_security():
@@ -3062,10 +3088,12 @@ def _proxy_opener(base_url: str) -> urllib.request.OpenerDirector:
 
 
 def verify_proxy_server_identity(base_url: str, token: str, opener: urllib.request.OpenerDirector, timeout: float = 10.0) -> Optional[str]:
-    """Challenge the server to prove it holds the token before the token is sent to it.
+    """Challenge an https:// server to prove it holds the token before the token is sent to it.
 
-    Protects against a process that squats the port (or a wrong LQI_MCP_URL) harvesting
-    the token. Returns an error message, or None when verified (cached per URL+token).
+    TLS already authenticates the host, so the server-reported socket address is accepted
+    here (behind a TLS proxy it is the backend's). Plain-http loopback URLs use
+    :func:`_proxy_loopback_http` instead, which binds the proof to the connection.
+    Returns an error message, or None when verified (cached per URL+token).
     """
     key = (base_url, hashlib.sha256(token.encode("utf-8")).hexdigest())
     if key in _PROXY_VERIFIED:
@@ -3080,13 +3108,64 @@ def verify_proxy_server_identity(base_url: str, token: str, opener: urllib.reque
     except Exception as exc:
         return f"Could not verify the HTTP MCP server's identity at {base_url}: {exc}"
     proof = str(data.get("proof", "")) if isinstance(data, dict) else ""
-    if not hmac.compare_digest(proof.encode("utf-8"), identity_proof(token, nonce).encode("utf-8")):
+    address = str(data.get("address", "")) if isinstance(data, dict) else ""
+    if not hmac.compare_digest(proof.encode("utf-8"), identity_proof(token, nonce, address).encode("utf-8")):
         return (
             f"The server at {base_url} failed the identity check (it does not hold the configured token). "
             "Refusing to send the token; check LQI_MCP_URL and LQI_MCP_TOKEN."
         )
     _PROXY_VERIFIED.add(key)
     return None
+
+
+def _proxy_loopback_http(base_url: str, token: str, payload: bytes, timeout: float) -> Tuple[Optional[str], int, str]:
+    """Identity check and request over ONE plain-http loopback connection.
+
+    The proof must cover the peer address this client actually connected to, and the
+    token is then sent on that same TCP connection (no reconnect). A squatter on another
+    loopback address, or a relay in front of the real server, therefore cannot pass the
+    check and never sees the token. Returns ``(error, status, body)``.
+    """
+    parsed = urllib.parse.urlsplit(base_url)
+    prefix = parsed.path.rstrip("/")
+    conn = http.client.HTTPConnection(parsed.hostname or "", parsed.port or 80, timeout=10.0)
+    try:
+        conn.connect()
+        conn.auto_open = 0  # never silently reconnect (maybe to another address) before sending the token
+        sock = conn.sock
+        peer = sockaddr_label(sock.getpeername())
+        nonce = secrets.token_urlsafe(24)
+        conn.request("GET", f"{prefix}/api/v1/identity?nonce={nonce}", headers={"Accept": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        data: Any = None
+        if resp.status == 200:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                data = None
+        proof = str(data.get("proof", "")) if isinstance(data, dict) else ""
+        if not peer or not hmac.compare_digest(proof.encode("utf-8"), identity_proof(token, nonce, peer).encode("utf-8")):
+            return (
+                f"The server at {base_url} ({peer or 'unknown address'}) failed the identity check: it does not hold "
+                "the configured token, or it is not the MCP server itself (loopback URLs must point straight at the "
+                "server, not at a relay). Refusing to send the token; check LQI_MCP_URL and LQI_MCP_TOKEN.",
+                0,
+                "",
+            )
+        if conn.sock is not sock:
+            return "The HTTP MCP server closed the connection after the identity check; refusing to reconnect.", 0, ""
+        sock.settimeout(timeout)
+        conn.request(
+            "POST",
+            f"{prefix}/mcp",
+            body=payload,
+            headers={"Content-Type": "application/json", "Accept": "application/json", "Authorization": f"Bearer {token}"},
+        )
+        resp2 = conn.getresponse()
+        return None, resp2.status, resp2.read().decode("utf-8", errors="replace")
+    finally:
+        conn.close()
 
 
 def _jsonrpc_error_line(raw_line: str, message: str, data: Optional[Dict[str, Any]] = None) -> str:
@@ -3132,15 +3211,28 @@ def proxy_to_http_mcp(
     if not token:
         return fail("No bearer token for LQI_MCP_URL: set LQI_MCP_TOKEN or LQI_MCP_TOKEN_FILE.")
 
+    try:
+        timeout = float(os.environ.get("LQI_MCP_PROXY_TIMEOUT", "") or DEFAULT_PROXY_TIMEOUT_SECONDS)
+    except ValueError:
+        timeout = DEFAULT_PROXY_TIMEOUT_SECONDS
+
+    if urllib.parse.urlsplit(base_url).scheme == "http":
+        # validate_proxy_url only admits plain http for loopback hosts.
+        try:
+            lb_err, lb_status, lb_body = _proxy_loopback_http(base_url, token, raw_line.encode("utf-8"), timeout)
+        except Exception as exc:
+            return fail(f"HTTP MCP server request failed: {exc}")
+        if lb_err:
+            return fail(lb_err)
+        if not 200 <= lb_status < 300:
+            return fail(f"HTTP MCP server returned status {lb_status}", {"status": lb_status, "body": lb_body[:500]})
+        return lb_status, lb_body
+
     opener = _proxy_opener(base_url)
     id_err = verify_proxy_server_identity(base_url, token, opener)
     if id_err:
         return fail(id_err)
 
-    try:
-        timeout = float(os.environ.get("LQI_MCP_PROXY_TIMEOUT", "") or DEFAULT_PROXY_TIMEOUT_SECONDS)
-    except ValueError:
-        timeout = DEFAULT_PROXY_TIMEOUT_SECONDS
     req = urllib.request.Request(
         f"{base_url}/mcp",
         data=raw_line.encode("utf-8"),
@@ -3691,12 +3783,13 @@ def run_self_test(repo_root: Path) -> int:
             st_sse, hdr_sse, txt_sse = _http_call(port, "GET", "/api/v1/events?once=1", headers=auth_hdr)
             check("GET /api/v1/events SSE", st_sse == 200 and "text/event-stream" in hdr_sse.get("content-type", "") and "event: connected" in txt_sse)
 
-            # Identity challenge: no token needed, proof is HMAC(token, nonce)
+            # Identity challenge: no token needed, proof is HMAC(token, nonce + server address)
             nonce = "selftest-nonce-0123456789"
             st_id, _, txt_id = _http_call(port, "GET", f"/api/v1/identity?nonce={nonce}")
             check(
                 "GET /api/v1/identity returns token-bound proof without auth",
-                st_id == 200 and json.loads(txt_id).get("proof") == identity_proof("test-secret-token-1234", nonce),
+                st_id == 200
+                and json.loads(txt_id).get("proof") == identity_proof("test-secret-token-1234", nonce, f"127.0.0.1:{port}"),
             )
             st_idb, _, _ = _http_call(port, "GET", "/api/v1/identity?nonce=short")
             check("GET /api/v1/identity rejects malformed nonce (400)", st_idb == 400)
@@ -3710,6 +3803,53 @@ def run_self_test(repo_root: Path) -> int:
                 bool(px_ok) and px_ok[0] == 200 and json.loads(px_ok[1]).get("result") == {},
                 str(px_ok),
             )
+            # A squatter on another loopback address (e.g. [::1]:<port> reached via "localhost")
+            # that relays the identity challenge to the real server must neither pass nor see the token.
+            relay_seen: List[bytes] = []
+            relay_lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            relay_lsock.bind(("127.0.0.1", 0))
+            relay_lsock.listen(4)
+            relay_port = relay_lsock.getsockname()[1]
+
+            def _relay_pipe(src: socket.socket, dst: socket.socket, record: bool) -> None:
+                try:
+                    while True:
+                        chunk = src.recv(65536)
+                        if not chunk:
+                            break
+                        if record:
+                            relay_seen.append(chunk)
+                        dst.sendall(chunk)
+                except OSError:
+                    pass
+                finally:
+                    for s_ in (src, dst):
+                        try:
+                            s_.close()
+                        except OSError:
+                            pass
+
+            def _relay_accept() -> None:
+                try:
+                    while True:
+                        client_s, _ = relay_lsock.accept()
+                        upstream_s = socket.create_connection(("127.0.0.1", port))
+                        threading.Thread(target=_relay_pipe, args=(client_s, upstream_s, True), daemon=True).start()
+                        threading.Thread(target=_relay_pipe, args=(upstream_s, client_s, False), daemon=True).start()
+                except OSError:
+                    pass
+
+            threading.Thread(target=_relay_accept, daemon=True).start()
+            px_relay = proxy_to_http_mcp(ping_line, base_url=f"http://127.0.0.1:{relay_port}", token="test-secret-token-1234")
+            relay_lsock.close()
+            px_relay_j = json.loads(px_relay[1]) if px_relay and px_relay[1] else {}
+            check(
+                "proxy refuses a relaying squatter and never sends it the token",
+                "identity" in str(px_relay_j.get("error", {}).get("message", ""))
+                and b"test-secret-token-1234" not in b"".join(relay_seen),
+                str(px_relay)[:300],
+            )
+
             px_bad = proxy_to_http_mcp(ping_line, base_url=base, token="not-the-server-token")
             px_bad_j = json.loads(px_bad[1]) if px_bad and px_bad[1] else {}
             check(
