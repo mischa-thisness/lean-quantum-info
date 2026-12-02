@@ -187,6 +187,7 @@ Security guarantees:
 - **Strict Repository Path Sandbox:** Write tools reject `..` traversal, absolute paths, symlink escapes, non-`.lean` files, `.git/`, `.lake/`, and protected build files (`lakefile.lean`, `lake-manifest.json`, `lean-toolchain`).
 - **Bounded regex search:** `regex: true` patterns are limited to 256 characters and run in a child process with a 5-second timeout.
 - **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens.
+- **UTF-8 everywhere:** stdin, stdout and Lean/Lake/elan output are always handled as UTF-8, whatever the OS code page (on Windows Python otherwise uses cp1252 for pipes). A stdio line that is not valid UTF-8 gets a JSON-RPC parse error instead of stopping the server; undecodable bytes in Lean output are shown as U+FFFD. `PYTHONUTF8=1` is no longer needed.
 
 Verify everything end-to-end (isolated temp workspace, zero mutations to real `.lean` files or user config):
 ```bash

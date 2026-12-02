@@ -422,6 +422,61 @@ def _parse_host_list(val: Any) -> List[str]:
     return [x.strip() for x in items if x and x.strip()]
 
 
+def run_text_command(cmd: List[str], **kwargs: Any) -> "subprocess.CompletedProcess[str]":
+    """subprocess.run with captured output decoded as UTF-8, never the ANSI code page.
+
+    Lean, Lake and elan print UTF-8 (goals are full of ℝ, ρ, ⊗). ``text=True`` alone
+    decodes with the locale encoding, which on Windows is cp1252 and raises on bytes
+    such as 0x81 (part of ρ) or 0x9D (part of ℝ). Undecodable bytes become U+FFFD.
+    """
+    kwargs.setdefault("check", False)
+    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", **kwargs)
+    proc.stdout = proc.stdout or ""
+    proc.stderr = proc.stderr or ""
+    return proc
+
+
+def configure_stdio_utf8() -> None:
+    """Make the process's text streams speak UTF-8 regardless of the OS code page.
+
+    MCP stdio framing is UTF-8 JSON, one message per line. On Windows the console and
+    pipe encoding defaults to the ANSI code page, so without this ρ/ℝ in a request
+    crashes the server and ⊗ turns into mojibake in written .lean files. stdout also
+    emits bare '\\n' so the line framing is identical on every OS.
+    """
+    for name, kw in (
+        ("stdin", {"encoding": "utf-8", "errors": "strict"}),
+        ("stdout", {"encoding": "utf-8", "errors": "strict", "newline": "\n"}),
+        ("stderr", {"encoding": "utf-8", "errors": "backslashreplace"}),
+    ):
+        stream = getattr(sys, name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(**kw)
+        except (ValueError, OSError):
+            pass
+
+
+def iter_stdin_messages() -> Any:
+    """Yield ``(line, error)`` for each stdin line, decoding raw bytes as UTF-8.
+
+    ``error`` is a message when the line is not valid UTF-8 (the caller answers with a
+    JSON-RPC parse error instead of dying on UnicodeDecodeError).
+    """
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is None:
+        for raw in sys.stdin:
+            yield raw, None
+        return
+    for raw_bytes in buf:
+        try:
+            yield raw_bytes.decode("utf-8"), None
+        except UnicodeDecodeError as exc:
+            yield "", f"Request is not valid UTF-8: {exc}"
+
+
 def regex_match_isolated(
     pattern: str,
     flags: int,
@@ -950,13 +1005,7 @@ def inspect_toolchain_info(repo_root: Path) -> Dict[str, Any]:
     installed_toolchains: List[str] = []
     if elan_bin:
         try:
-            res = subprocess.run(
-                [elan_bin, "toolchain", "list"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
+            res = run_text_command([elan_bin, "toolchain", "list"], timeout=5)
             if res.returncode == 0:
                 for line in res.stdout.splitlines():
                     cleaned = line.strip().split(" ", 1)[0]
@@ -1798,14 +1847,7 @@ class LQIEngine:
         cmd = ["lake", "env", "lean"] + extra_args + [rel_posix]
         t0 = time.monotonic()
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(self.repo_root),
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
+            proc = run_text_command(cmd, cwd=str(self.repo_root), timeout=timeout_s)
             elapsed = round(time.monotonic() - t0, 3)
             combined = (proc.stdout + "\n" + proc.stderr).strip()
             diag = parse_lean_diagnostics(combined)
@@ -2104,14 +2146,7 @@ class LQIEngine:
         cmd = ["lake", "build"] + targets
         t0 = time.monotonic()
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(self.repo_root),
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
+            proc = run_text_command(cmd, cwd=str(self.repo_root), timeout=timeout_s)
             elapsed = round(time.monotonic() - t0, 3)
             combined = (proc.stdout + "\n" + proc.stderr).strip()
             diag = parse_lean_diagnostics(combined)
@@ -3050,7 +3085,12 @@ def proxy_to_http_mcp(
 
 
 def serve_stdio(engine: LQIEngine) -> int:
-    for raw in sys.stdin:
+    for raw, decode_err in iter_stdin_messages():
+        if decode_err is not None:
+            err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": decode_err}}
+            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.flush()
+            continue
         line = raw.strip()
         if not line:
             continue
@@ -3377,6 +3417,60 @@ def run_self_test(repo_root: Path) -> int:
         )
         check("lqi_append_theorem_stub appends typed sorry", ok_st and "lemma entropy_nonneg_stub" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
 
+        # UTF-8 end to end over a real stdio pipe, without UTF-8 mode: on Windows the
+        # pipe would otherwise be decoded with the ANSI code page (cp1252).
+        uni_src = "theorem ρ_tensor_demo (x : ℝ) : x = x := rfl -- ⊗ 𝐃 Sᵥₙ\n"
+        stdio_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "LQI_MCP_URL", "LQI_MCP_TOKEN", "LQI_MCP_TOKEN_FILE")
+        }
+        stdio_env.update(LQI_REPO_ROOT=str(ws), LQI_CONFIG_PATH=str(ws / ".cfg-stdio.json"), LQI_ALLOW_WRITES="1")
+        stdio_in = b"".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}}).encode("utf-8") + b"\n",
+                b"\xff\xfe not utf-8\n",
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "lqi_write_module", "arguments": {"path": "QuantumInfo/Unicode.lean", "mode": "create", "content": uni_src}},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                + b"\n",
+            ]
+        )
+        try:
+            stdio_proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve())],
+                input=stdio_in, capture_output=True, timeout=60, env=stdio_env,
+            )
+            stdio_replies = [json.loads(ln) for ln in stdio_proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        except Exception as exc:  # pragma: no cover - reported as a failed check
+            stdio_proc, stdio_replies = None, [{"exception": str(exc)}]
+        uni_file = ws / "QuantumInfo" / "Unicode.lean"
+        check(
+            "stdio rejects non-UTF-8 line with a parse error and keeps serving",
+            any(r.get("error", {}).get("code") == -32700 for r in stdio_replies)
+            and any(r.get("id") == 2 for r in stdio_replies),
+            str(stdio_replies)[:400],
+        )
+        check(
+            "stdio write of ρ/ℝ/⊗/𝐃 lands as exact UTF-8 bytes",
+            uni_file.exists() and uni_file.read_bytes().replace(b"\r\n", b"\n") == uni_src.encode("utf-8"),
+            (stdio_proc.stderr.decode("utf-8", errors="replace")[-400:] if stdio_proc else ""),
+        )
+        utf8_out = run_text_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write('ℝ ρ ⊗'.encode('utf-8') + b' \\xff')"],
+            timeout=30,
+        )
+        check(
+            "subprocess output decoded as UTF-8 (invalid bytes replaced, no crash)",
+            utf8_out.stdout == "ℝ ρ ⊗ �",
+            repr(utf8_out.stdout),
+        )
+
         # Build tool returns structured status gracefully
         ok_bd, res_bd = ws_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Demo"})
         check("lqi_run_build graceful check", ok_bd and "targets" in res_bd)
@@ -3618,6 +3712,7 @@ def run_self_test(repo_root: Path) -> int:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    configure_stdio_utf8()
     parser = argparse.ArgumentParser(
         description="Lean-QuantumInfo AI-Native MCP, Streamable HTTP, REST, OpenAPI 3.1 & SSE Server"
     )
