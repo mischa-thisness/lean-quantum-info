@@ -49,7 +49,13 @@ Connect from **Antigravity, Cursor, Claude Code, Codex, Windsurf, or OpenAI Agen
 }
 ```
 
-The stdio entry point can also forward to a running HTTP server: set `LQI_MCP_URL=http://127.0.0.1:18438` and it sends `LQI_MCP_TOKEN`, or else the token from the token file.
+The stdio entry point can also forward to a running HTTP server: set `LQI_MCP_URL=http://127.0.0.1:18438` and it sends `LQI_MCP_TOKEN`, or else the token from the token file. Before sending the token it asks the server to prove it holds the same token (`GET /api/v1/identity`), so a process squatting the port cannot harvest it. `LQI_MCP_URL` must use `https://` unless it points at a loopback address. Any proxy failure (unreachable server, failed identity check, HTTP error, timeout of `LQI_MCP_PROXY_TIMEOUT`, default 1860 s) is returned to the client as a JSON-RPC error; the request is never re-run on the local engine.
+
+Supply the token through `LQI_MCP_TOKEN`, a token file (`--token-file PATH` / `LQI_MCP_TOKEN_FILE`) or the config file. The old `--token` flag is rejected because command-line arguments are visible to other users in the process list.
+
+#### Remote access
+
+`--host` (or `LQI_MCP_HOST`) set to a non-loopback address is refused unless you also pass `--allow-remote-bind` (or `LQI_MCP_ALLOW_REMOTE_BIND=1`). The server only speaks plain HTTP, so terminate TLS in a reverse proxy in front of it, keep the bearer token, and add the public host name to `agent_allowed_hosts` / `LQI_MCP_ALLOWED_HOSTS`. A localhost reverse proxy (`tailscale serve`, `ssh -L/-R`, a tunnel) needs no remote bind, only the allowed-hosts entry.
 
 ### Option B — Stdio MCP (Recommended · Claude Desktop / Zero-Daemon On-Demand)
 
@@ -118,6 +124,7 @@ When running `--http --port 18438` (every request needs `Authorization: Bearer <
 | `GET` | `/.well-known/agent.json` | Machine-readable agent discovery manifest |
 | `GET` | `/openapi.json` | OpenAPI 3.1.0 schema |
 | `GET` | `/api/v1/status` | Unified repository + server status |
+| `GET` | `/api/v1/identity` | Token-bound identity challenge (`nonce` query param; no bearer token needed, returns only `HMAC-SHA256(token, nonce)`) |
 | `GET` | `/api/v1/overview` | `lqi_overview` |
 | `GET` | `/api/v1/modules` | `lqi_list_modules` (query params: `library`, `prefix`, `only_with_sorrys`, `sort_by`, `limit`) |
 | `GET` | `/api/v1/declarations` | `lqi_search_declarations` (query params: `query`, `kind`, `namespace`, `module`, `regex`, `limit`) |
@@ -171,7 +178,8 @@ Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/c
 | `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
 
 Security guarantees:
-- **Loopback bind by default** (`127.0.0.1:18438`).
+- **Loopback bind by default** (`127.0.0.1:18438`); a non-loopback bind needs `--allow-remote-bind` and a TLS-terminating proxy in front. On Windows the port is bound with `SO_EXCLUSIVEADDRUSE` so another process cannot share it.
+- **Fail-closed stdio proxy:** `LQI_MCP_URL` requires `https://` off-loopback, verifies the server with a token-bound challenge before sending the token, never follows redirects, and reports errors instead of silently running requests locally.
 - **Mandatory bearer token:** every HTTP request, loopback included, must carry `Authorization: Bearer <token>`, compared in constant time. Other local users, containers and localhost reverse proxies (SSH forwarding, `tailscale serve`, tunnels) all arrive from `127.0.0.1`, so the client address is not trusted.
 - **Writes off by default in HTTP mode:** writing a `.lean` file and then checking or building it executes arbitrary code (`#eval` runs during elaboration), so write access is opt-in.
 - **Upgrading:** a server started without a token now generates one; update client configs with the `Authorization` header (`--print-config` shows where), and add `--allow-writes` if you relied on HTTP writes.

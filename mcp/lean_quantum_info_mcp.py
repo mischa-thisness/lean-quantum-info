@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import queue
@@ -303,7 +305,10 @@ def load_runtime_config(
     elif str(data.get("agent_remote_token_file", "") or "").strip():
         token_file_raw = str(data["agent_remote_token_file"]).strip()
     token_file = Path(token_file_raw).expanduser() if token_file_raw else cfg_file.parent / TOKEN_FILE_NAME
-    if not token:
+    if overrides and overrides.get("agent_remote_token_file"):
+        # An explicit --token-file wins over inline/env tokens (if it holds one; else it is generated there).
+        token = read_token_file(token_file)
+    elif not token:
         token = read_token_file(token_file)
 
     allowed_hosts = _parse_host_list(data.get("agent_allowed_hosts", []))
@@ -386,6 +391,25 @@ def host_header_allowed(value: Optional[str], port: int, bind_host: str, extra_h
         if en == name and (eport is None or eport == effective_port):
             return True
     return False
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    """True for localhost and loopback IP literals (127.0.0.0/8, ::1)."""
+    h = (host or "").strip().strip("[]").lower().rstrip(".")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+IDENTITY_NONCE_RX = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+def identity_proof(token: str, nonce: str) -> str:
+    """Token-bound answer to an identity challenge; only a holder of the token can produce it."""
+    return hmac.new(token.encode("utf-8"), b"lqi-identity-v1:" + nonce.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _parse_host_list(val: Any) -> List[str]:
@@ -2381,6 +2405,14 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
             "/api/v1/status": {
                 "get": {"summary": "Repository overview and MCP server status", "responses": {"200": {"description": "Status JSON"}}}
             },
+            "/api/v1/identity": {
+                "get": {
+                    "summary": "Token-bound identity challenge (no bearer token required): returns HMAC-SHA256(token, 'lqi-identity-v1:' + nonce)",
+                    "security": [],
+                    "parameters": [{"name": "nonce", "in": "query", "required": True, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}}],
+                    "responses": {"200": {"description": "Identity proof JSON"}, "400": {"description": "Invalid nonce"}},
+                }
+            },
             "/api/v1/overview": {
                 "get": {"summary": "Repository overview", "responses": {"200": {"description": "Overview JSON"}}}
             },
@@ -2496,8 +2528,15 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 class LQIHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets another process bind the same port and steal
+    # connections (and bearer tokens); use SO_EXCLUSIVEADDRUSE there instead.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
+        super().server_bind()
 
     def __init__(
         self,
@@ -2560,7 +2599,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
 
-    def _check_security(self, allow_when_disabled: bool = False) -> bool:
+    def _check_security(self, allow_when_disabled: bool = False, require_token: bool = True) -> bool:
         # 0. DNS-rebinding defence: the Host header must name this server. Browsers omit
         #    Origin on same-origin GETs, so the Origin check alone does not cover rebinding.
         engine = self.lqi_server.engine
@@ -2589,7 +2628,9 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
             # Fail closed: serve_http always provisions a token, so this is a misconfiguration.
             self._send_json(503, {"ok": False, "error": "auth_not_configured"})
             return False
-        auth = str(self.headers.get("Authorization", "") or "")
+        if not require_token:
+            return True
+        auth =str(self.headers.get("Authorization", "") or "")
         if not auth.startswith("Bearer "):
             self._send_json(
                 401,
@@ -2681,6 +2722,20 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
             if not self._check_security(allow_when_disabled=True):
                 return
             self._send_json(200, build_agent_manifest(host, port, engine))
+            return
+
+        if path == "/api/v1/identity":
+            # Token-bound identity challenge: lets a client (the stdio proxy) confirm it is
+            # talking to the real server BEFORE it sends the bearer token. Reveals nothing
+            # but HMAC(token, client nonce); Host and Origin checks still apply.
+            if not self._check_security(allow_when_disabled=True, require_token=False):
+                return
+            nonce = qs.get("nonce", "")
+            if not IDENTITY_NONCE_RX.match(nonce):
+                self._send_json(400, {"ok": False, "error": "invalid_nonce", "hint": "nonce must be 16-128 URL-safe characters"})
+                return
+            token = str(engine.config.get("agent_remote_token", "") or "")
+            self._send_json(200, {"ok": True, "server": SERVER_NAME, "proof": identity_proof(token, nonce)})
             return
 
         if not self._check_security():
@@ -2865,30 +2920,133 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
 # Stdio Transport (with optional Streamable HTTP proxy)
 # ---------------------------------------------------------------------------
 
-def proxy_to_http_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
-    base_url = os.environ.get("LQI_MCP_URL", "").strip().rstrip("/")
+PROXY_ERROR_CODE = -32001
+DEFAULT_PROXY_TIMEOUT_SECONDS = 1860.0  # above the 1800 s maximum lake timeout
+_PROXY_VERIFIED: Set[Tuple[str, str]] = set()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: urllib would re-send the Authorization header to the new URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+def validate_proxy_url(base_url: str) -> Optional[str]:
+    """Return an error message if LQI_MCP_URL is unsafe to send a bearer token to."""
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.scheme not in ("http", "https"):
+        return f"LQI_MCP_URL must be an http:// or https:// URL (got scheme '{parsed.scheme}')."
+    if not parsed.hostname:
+        return "LQI_MCP_URL has no host."
+    if parsed.scheme == "http" and not is_loopback_host(parsed.hostname):
+        return "LQI_MCP_URL must use https:// for a non-loopback host; the bearer token would otherwise travel in clear text."
+    return None
+
+
+def _proxy_opener(base_url: str) -> urllib.request.OpenerDirector:
+    handlers: List[Any] = [_NoRedirectHandler()]
+    host = urllib.parse.urlsplit(base_url).hostname
+    if is_loopback_host(host):
+        # Never route loopback traffic (and the token) through an HTTP(S)_PROXY from the environment.
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+def verify_proxy_server_identity(base_url: str, token: str, opener: urllib.request.OpenerDirector, timeout: float = 10.0) -> Optional[str]:
+    """Challenge the server to prove it holds the token before the token is sent to it.
+
+    Protects against a process that squats the port (or a wrong LQI_MCP_URL) harvesting
+    the token. Returns an error message, or None when verified (cached per URL+token).
+    """
+    key = (base_url, hashlib.sha256(token.encode("utf-8")).hexdigest())
+    if key in _PROXY_VERIFIED:
+        return None
+    nonce = secrets.token_urlsafe(24)
+    req = urllib.request.Request(
+        f"{base_url}/api/v1/identity?nonce={nonce}", headers={"Accept": "application/json"}, method="GET"
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        return f"Could not verify the HTTP MCP server's identity at {base_url}: {exc}"
+    proof = str(data.get("proof", "")) if isinstance(data, dict) else ""
+    if not hmac.compare_digest(proof.encode("utf-8"), identity_proof(token, nonce).encode("utf-8")):
+        return (
+            f"The server at {base_url} failed the identity check (it does not hold the configured token). "
+            "Refusing to send the token; check LQI_MCP_URL and LQI_MCP_TOKEN."
+        )
+    _PROXY_VERIFIED.add(key)
+    return None
+
+
+def _jsonrpc_error_line(raw_line: str, message: str, data: Optional[Dict[str, Any]] = None) -> str:
+    """JSON-RPC error for the request in raw_line; "" for notifications (they get no reply)."""
+    req_id: Any = None
+    try:
+        parsed = json.loads(raw_line)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict):
+        if "id" not in parsed:
+            return ""
+        req_id = parsed.get("id")
+    err: Dict[str, Any] = {"code": PROXY_ERROR_CODE, "message": message}
+    if data:
+        err["data"] = data
+    return json.dumps({"jsonrpc": "2.0", "id": req_id, "error": err})
+
+
+def proxy_to_http_mcp(
+    raw_line: str,
+    base_url: Optional[str] = None,
+    token: Optional[str] = None,
+) -> Optional[Tuple[int, str]]:
+    """Forward one stdio JSON-RPC line to the HTTP server named by LQI_MCP_URL.
+
+    Returns None only when no proxy URL is configured. Every failure is reported to
+    the client as a JSON-RPC error: the request is never silently re-run locally.
+    """
+    base_url = (base_url if base_url is not None else os.environ.get("LQI_MCP_URL", "")).strip().rstrip("/")
     if not base_url:
         return None
-    token = resolve_client_token()
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+
+    def fail(message: str, data: Optional[Dict[str, Any]] = None) -> Tuple[int, str]:
+        sys.stderr.write(f"[{SERVER_NAME}] proxy error: {message}\n")
+        sys.stderr.flush()
+        return 502, _jsonrpc_error_line(raw_line, message, data)
+
+    url_err = validate_proxy_url(base_url)
+    if url_err:
+        return fail(url_err)
+    token = (token if token is not None else resolve_client_token()).strip()
+    if not token:
+        return fail("No bearer token for LQI_MCP_URL: set LQI_MCP_TOKEN or LQI_MCP_TOKEN_FILE.")
+
+    opener = _proxy_opener(base_url)
+    id_err = verify_proxy_server_identity(base_url, token, opener)
+    if id_err:
+        return fail(id_err)
+
+    try:
+        timeout = float(os.environ.get("LQI_MCP_PROXY_TIMEOUT", "") or DEFAULT_PROXY_TIMEOUT_SECONDS)
+    except ValueError:
+        timeout = DEFAULT_PROXY_TIMEOUT_SECONDS
     req = urllib.request.Request(
         f"{base_url}/mcp",
         data=raw_line.encode("utf-8"),
-        headers=headers,
+        headers={"Content-Type": "application/json", "Accept": "application/json", "Authorization": f"Bearer {token}"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        if exc.code in (400, 401, 403, 503):
-            return exc.code, body
-        return None
-    except Exception:
-        return None
+        return fail(f"HTTP MCP server returned status {exc.code}", {"status": exc.code, "body": body[:500]})
+    except Exception as exc:
+        return fail(f"HTTP MCP server request failed: {exc}")
 
 
 def serve_stdio(engine: LQIEngine) -> int:
@@ -3308,6 +3466,58 @@ def run_self_test(repo_root: Path) -> int:
             st_sse, hdr_sse, txt_sse = _http_call(port, "GET", "/api/v1/events?once=1", headers=auth_hdr)
             check("GET /api/v1/events SSE", st_sse == 200 and "text/event-stream" in hdr_sse.get("content-type", "") and "event: connected" in txt_sse)
 
+            # Identity challenge: no token needed, proof is HMAC(token, nonce)
+            nonce = "selftest-nonce-0123456789"
+            st_id, _, txt_id = _http_call(port, "GET", f"/api/v1/identity?nonce={nonce}")
+            check(
+                "GET /api/v1/identity returns token-bound proof without auth",
+                st_id == 200 and json.loads(txt_id).get("proof") == identity_proof("test-secret-token-1234", nonce),
+            )
+            st_idb, _, _ = _http_call(port, "GET", "/api/v1/identity?nonce=short")
+            check("GET /api/v1/identity rejects malformed nonce (400)", st_idb == 400)
+
+            # Stdio -> HTTP proxy: verified forwarding, and fail closed on every error
+            base = f"http://127.0.0.1:{port}"
+            ping_line = json.dumps({"jsonrpc": "2.0", "id": 77, "method": "ping", "params": {}})
+            px_ok = proxy_to_http_mcp(ping_line, base_url=base, token="test-secret-token-1234")
+            check(
+                "proxy forwards to verified server",
+                bool(px_ok) and px_ok[0] == 200 and json.loads(px_ok[1]).get("result") == {},
+                str(px_ok),
+            )
+            px_bad = proxy_to_http_mcp(ping_line, base_url=base, token="not-the-server-token")
+            px_bad_j = json.loads(px_bad[1]) if px_bad and px_bad[1] else {}
+            check(
+                "proxy refuses server that fails identity check (JSON-RPC error, no local fallback)",
+                px_bad_j.get("id") == 77 and "identity" in str(px_bad_j.get("error", {}).get("message", "")),
+                str(px_bad),
+            )
+            px_clear = proxy_to_http_mcp(ping_line, base_url="http://192.0.2.10:18438", token="x" * 20)
+            check(
+                "proxy refuses plain http:// to a non-loopback host",
+                bool(px_clear) and "https" in json.loads(px_clear[1])["error"]["message"],
+            )
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as free_sock:
+                free_sock.bind(("127.0.0.1", 0))
+                dead_port = free_sock.getsockname()[1]
+            px_dead = proxy_to_http_mcp(ping_line, base_url=f"http://127.0.0.1:{dead_port}", token="x" * 20)
+            check(
+                "proxy fails closed when the server is unreachable",
+                bool(px_dead) and json.loads(px_dead[1]).get("error", {}).get("code") == PROXY_ERROR_CODE,
+            )
+            notif_line = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            px_notif = proxy_to_http_mcp(notif_line, base_url=f"http://127.0.0.1:{dead_port}", token="x" * 20)
+            check("proxy sends no reply for a failed notification", bool(px_notif) and px_notif[1] == "")
+
+            # A second server must not be able to bind the same port (no SO_REUSEADDR hijack on Windows)
+            try:
+                squatter = LQIHTTPServer(("127.0.0.1", port), ws_engine)
+                squatter.server_close()
+                squat_blocked = False
+            except OSError:
+                squat_blocked = True
+            check("second server cannot bind the live port", squat_blocked)
+
             # Master kill switch
             ws_engine.config["agent_mcp_enabled"] = False
             st_off, _, _ = _http_call(port, "POST", "/mcp", body={"jsonrpc": "2.0", "id": 12, "method": "ping"}, headers=auth_hdr)
@@ -3346,6 +3556,40 @@ def run_self_test(repo_root: Path) -> int:
             reload_cfg = load_runtime_config(config_path=empty_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
             check("HTTP token file reused on restart", reload_cfg["agent_remote_token"] == generated)
 
+            custom_tok = auth_dir / "custom-token"
+            write_token_file(custom_tok, "custom-file-token-value-0123456789")
+            tf_cfg = load_runtime_config(
+                config_path=empty_cfg_path,
+                overrides={"repo_root": str(repo_root), "agent_remote_token_file": str(custom_tok)},
+                http_mode=True,
+            )
+            check("--token-file supplies the HTTP token", tf_cfg["agent_remote_token"] == "custom-file-token-value-0123456789")
+
+            check(
+                "loopback detection for bind/proxy hosts",
+                all(is_loopback_host(h) for h in ("127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"))
+                and not any(is_loopback_host(h) for h in ("0.0.0.0", "192.0.2.1", "example.com", "", "::")),
+            )
+            cli_env = dict(os.environ, LQI_CONFIG_PATH=str(empty_cfg_path))
+            cli_env.pop("LQI_MCP_ALLOW_REMOTE_BIND", None)
+            cli_tok = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--http", "--token", "x"],
+                capture_output=True, timeout=60, env=cli_env,
+            )
+            check("CLI rejects --token (secret in process list)", cli_tok.returncode == 2 and b"--token was removed" in cli_tok.stderr)
+            cli_bind = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--http", "--host", "0.0.0.0", "--port", "0"],
+                capture_output=True, timeout=60, env=cli_env,
+            )
+            check("CLI refuses non-loopback bind without --allow-remote-bind", cli_bind.returncode == 2 and b"refusing to bind" in cli_bind.stderr)
+            check(
+                "proxy URL policy (https required off-loopback)",
+                validate_proxy_url("http://127.0.0.1:18438") is None
+                and validate_proxy_url("https://lqi.example") is None
+                and validate_proxy_url("http://lqi.example:18438") is not None
+                and validate_proxy_url("ftp://127.0.0.1") is not None,
+            )
+
             # A server whose engine somehow has no token must fail closed, even for loopback clients.
             no_tok_cfg = dict(http_cfg)
             no_tok_cfg["agent_remote_token"] = ""
@@ -3381,7 +3625,18 @@ def main() -> None:
     parser.add_argument("--host", default=os.environ.get("LQI_MCP_HOST", DEFAULT_HOST), help=f"Bind host (default {DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=int(os.environ.get("LQI_MCP_PORT", str(DEFAULT_PORT))), help=f"Bind port (default {DEFAULT_PORT})")
     parser.add_argument("--repo", default=None, help="Override repository root path")
-    parser.add_argument("--token", default=None, help="Optional Bearer token (or set LQI_MCP_TOKEN)")
+    # --token was removed: command-line arguments are visible to every local user in the process list.
+    parser.add_argument("--token", default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--token-file",
+        default=None,
+        help="File holding the HTTP bearer token (default ~/.config/lean-quantum-info/http-token; created owner-only if missing). Or set LQI_MCP_TOKEN.",
+    )
+    parser.add_argument(
+        "--allow-remote-bind",
+        action="store_true",
+        help="Allow --host to be a non-loopback address. The server speaks plain HTTP: only use this behind a TLS-terminating proxy.",
+    )
     parser.add_argument("--read-only", action="store_true", help="Disable write/build tools (sets agent_allow_writes=false)")
     parser.add_argument(
         "--allow-writes",
@@ -3404,7 +3659,23 @@ def main() -> None:
     if args.repo:
         overrides["repo_root"] = args.repo
     if args.token is not None:
-        overrides["agent_remote_token"] = args.token
+        parser.error(
+            "--token was removed because command-line arguments are visible to other users in the process list; "
+            "set LQI_MCP_TOKEN, put the token in a file and pass --token-file PATH, or let --http generate one"
+        )
+    if args.token_file:
+        overrides["agent_remote_token_file"] = str(Path(args.token_file).expanduser())
+    if args.http and not is_loopback_host(args.host):
+        remote_ok = args.allow_remote_bind or _parse_bool(os.environ.get("LQI_MCP_ALLOW_REMOTE_BIND", ""), False)
+        if not remote_ok:
+            parser.error(
+                f"refusing to bind non-loopback host '{args.host}': the server speaks plain HTTP. Put a TLS-terminating "
+                "reverse proxy in front and pass --allow-remote-bind (or LQI_MCP_ALLOW_REMOTE_BIND=1) to confirm"
+            )
+        sys.stderr.write(
+            f"[{SERVER_NAME}] WARNING: binding non-loopback host {args.host} over plain HTTP; make sure TLS terminates "
+            "in front of this server and add its public name to agent_allowed_hosts / LQI_MCP_ALLOWED_HOSTS.\n"
+        )
     if args.read_only and args.allow_writes:
         parser.error("--read-only and --allow-writes are mutually exclusive")
     if args.read_only:
