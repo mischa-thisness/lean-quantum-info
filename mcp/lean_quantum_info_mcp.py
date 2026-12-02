@@ -2731,14 +2731,14 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
         # 2. Bearer token is mandatory on every request, loopback included: any local
         #    user, container or reverse proxy can reach 127.0.0.1, and write + check
         #    amounts to running arbitrary code as the server user.
-        token =str(engine.config.get("agent_remote_token", "") or "").strip()
+        token = str(engine.config.get("agent_remote_token", "") or "").strip()
         if not token:
             # Fail closed: serve_http always provisions a token, so this is a misconfiguration.
             self._send_json(503, {"ok": False, "error": "auth_not_configured"})
             return False
         if not require_token:
             return True
-        auth =str(self.headers.get("Authorization", "") or "")
+        auth = str(self.headers.get("Authorization", "") or "")
         if not auth.startswith("Bearer "):
             self._send_json(
                 401,
@@ -3168,11 +3168,18 @@ def serve_stdio(engine: LQIEngine) -> int:
         if not line:
             continue
 
-        proxied = proxy_to_http_mcp(line)
+        # The resolved runtime token (env > config file > token file) also covers a
+        # token or token file named only in config.json; empty falls back to the env/default file.
+        proxied = proxy_to_http_mcp(line, token=str(engine.config.get("agent_remote_token", "") or "") or None)
         if proxied is not None:
             status, body = proxied
             if status == 202 or not body.strip():
                 continue
+            try:
+                # The HTTP server pretty-prints JSON; stdio framing is one message per line.
+                body = json.dumps(json.loads(body))
+            except ValueError:
+                pass
             sys.stdout.write(body.strip() + "\n")
             sys.stdout.flush()
             continue
