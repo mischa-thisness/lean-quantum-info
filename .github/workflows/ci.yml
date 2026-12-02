@@ -40,24 +40,33 @@ jobs:
       - name: Live Streamable HTTP / REST / SSE / Security smoke test
         run: |
           python3 - <<'PY'
-          import http.client, json, subprocess, sys, time
+          import http.client, json, os, secrets, subprocess, sys, tempfile, time
 
+          # The HTTP server requires a bearer token on every request; use a throwaway one
+          # and an isolated config dir so no user config or token file is touched.
+          token = secrets.token_urlsafe(32)
+          auth = {"Authorization": f"Bearer {token}"}
+          cfg_dir = tempfile.mkdtemp(prefix="lqi_ci_cfg_")
+          env = dict(os.environ, LQI_MCP_TOKEN=token, LQI_CONFIG_PATH=os.path.join(cfg_dir, "config.json"))
           proc = subprocess.Popen(
               [sys.executable, "mcp/lean_quantum_info_mcp.py", "--http", "--port", "18438"],
               stdout=subprocess.PIPE,
               stderr=subprocess.PIPE,
+              env=env,
           )
           try:
               ready = False
               for _ in range(40):
                   try:
                       c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=1.0)
-                      c.request("GET", "/.well-known/agent.json")
+                      c.request("GET", "/.well-known/agent.json", headers=auth)
                       r = c.getresponse()
                       if r.status == 200:
                           ready = True
                           body = r.read().decode("utf-8")
-                          assert json.loads(body)["name"] == "Lean-QuantumInfo"
+                          manifest = json.loads(body)
+                          assert manifest["name"] == "Lean-QuantumInfo"
+                          assert manifest["writes_enabled"] is False, "writes must be off by default in --http mode"
                           assert r.getheader("Cache-Control") == "no-store"
                           c.close()
                           break
@@ -66,9 +75,10 @@ jobs:
                       time.sleep(0.15)
               assert ready, "HTTP MCP server failed to start"
 
-              def req(method, path, body=None, headers=None):
+              def req(method, path, body=None, headers=None, authed=True):
                   c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=5.0)
-                  hdrs = dict(headers or {})
+                  hdrs = dict(auth) if authed else {}
+                  hdrs.update(headers or {})
                   data = None
                   if body is not None:
                       data = json.dumps(body).encode("utf-8")
@@ -79,6 +89,12 @@ jobs:
                   hdr = {k.lower(): v for k, v in r.getheaders()}
                   c.close()
                   return r.status, hdr, txt
+
+              # Token is mandatory, including for loopback clients
+              st, _, _ = req("GET", "/api/v1/status", authed=False)
+              assert st == 401, st
+              st, _, _ = req("GET", "/api/v1/status", headers={"Authorization": "Bearer wrong"})
+              assert st == 401, st
 
               # OpenAPI 3.1
               st, _, txt = req("GET", "/openapi.json")

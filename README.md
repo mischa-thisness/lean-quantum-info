@@ -29,7 +29,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
   - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.9+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
   - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, comment-aware epistemic auditing (`sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (enforcing typed-sorry-over-weakening), and Lake type-checking/builds.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
-  - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, optional constant-time Bearer token (`LQI_MCP_TOKEN`), master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
+  - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
 - **PhysProof `v4.32.2` Compatibility Fork:**
   - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
   - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — build clean on `v4.32.2` (0 errors, 0 custom axioms in the 45-module transitive closure, 0 `sorry`s in `SSA.lean`; the nine public SSA theorems depend only on `propext`, `Classical.choice`, `Quot.sound`).
@@ -61,17 +61,18 @@ Start the loopback HTTP daemon:
 ```bash
 python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 ```
-Connect your MCP client:
+Every HTTP request needs a bearer token: the server reads `LQI_MCP_TOKEN`, or generates one on first start and saves it to `~/.config/lean-quantum-info/http-token`. Write/build tools are off in HTTP mode unless you pass `--allow-writes`. Connect your MCP client (replace `<token>` with the token):
 ```json
 {
   "mcpServers": {
     "lean-quantum-info": {
-      "url": "http://127.0.0.1:18438/mcp"
+      "url": "http://127.0.0.1:18438/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
 ```
-For **VS Code** (`.vscode/mcp.json`), use `"servers": { "lean-quantum-info": { "type": "http", "url": "http://127.0.0.1:18438/mcp" } }`.
+For **VS Code** (`.vscode/mcp.json`), run `--print-config vscode`; it prompts for the token. See [mcp/README.md](mcp/README.md) for details.
 
 **CLI Config Generators:**
 ```bash
@@ -226,7 +227,7 @@ lean-quantum-info/
 ## Configuration & Security Model
 
 - **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.9+ standard library. Optional configuration lives strictly outside the repo in `~/.config/lean-quantum-info/config.json` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
-- **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, supports constant-time Bearer token auth (`LQI_MCP_TOKEN`), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
+- **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, requires constant-time Bearer token auth on every request including loopback (`LQI_MCP_TOKEN` or the generated token file), keeps write tools off over HTTP unless `--allow-writes` is given (write + check runs arbitrary code), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
 - See [SECURITY.md](SECURITY.md) for full details.
 
 ---

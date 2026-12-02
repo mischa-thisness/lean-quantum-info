@@ -12,37 +12,46 @@
 
 ## 1-Step Client Setup
 
-### Option A — Streamable HTTP MCP (Recommended for Multi-Agent / Shared Local Server)
+### Option A — Streamable HTTP MCP (Multi-Agent / Shared Local Server)
 
 Start the local loopback daemon:
 ```bash
 python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 ```
 
-Connect from **Antigravity, Cursor, Claude Code, Codex, Windsurf, or OpenAI Agents SDK**:
+HTTP mode always requires a bearer token, also for clients on `127.0.0.1`. If neither `LQI_MCP_TOKEN` nor a token file is configured, the server generates a random token on first start, saves it to `~/.config/lean-quantum-info/http-token` (owner-only) and reuses it on later starts. Write and build tools are **off by default** in HTTP mode: pass `--allow-writes` (or set `LQI_ALLOW_WRITES=1`) only if every client that can reach the port is trusted, because writing a `.lean` file and then checking or building it runs arbitrary code as your user.
+
+Connect from **Antigravity, Cursor, Claude Code, Codex, Windsurf, or OpenAI Agents SDK** (replace `<token>` with the token file's contents):
 ```json
 {
   "mcpServers": {
     "lean-quantum-info": {
-      "url": "http://127.0.0.1:18438/mcp"
+      "url": "http://127.0.0.1:18438/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
 ```
 
-**VS Code (`.vscode/mcp.json`):**
+**VS Code (`.vscode/mcp.json`)** prompts for the token once:
 ```json
 {
+  "inputs": [
+    { "type": "promptString", "id": "lqi-mcp-token", "description": "lean-quantum-info HTTP bearer token", "password": true }
+  ],
   "servers": {
     "lean-quantum-info": {
       "type": "http",
-      "url": "http://127.0.0.1:18438/mcp"
+      "url": "http://127.0.0.1:18438/mcp",
+      "headers": { "Authorization": "Bearer ${input:lqi-mcp-token}" }
     }
   }
 }
 ```
 
-### Option B — Stdio MCP (Claude Desktop / Zero-Daemon On-Demand)
+The stdio entry point can also forward to a running HTTP server: set `LQI_MCP_URL=http://127.0.0.1:18438` and it sends `LQI_MCP_TOKEN`, or else the token from the token file.
+
+### Option B — Stdio MCP (Recommended · Claude Desktop / Zero-Daemon On-Demand)
 
 Works out-of-the-box with zero background daemon and zero pip dependencies:
 ```json
@@ -101,7 +110,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 
 ## Local REST API v1, OpenAPI 3.1 & SSE
 
-When running `--http --port 18438`:
+When running `--http --port 18438` (every request needs `Authorization: Bearer <token>`):
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -124,22 +133,25 @@ When running `--http --port 18438`:
 | `POST` | `/api/v1/tool/<tool_name>` | Invoke any MCP tool directly over REST |
 
 ```bash
+# Read the token the server generated (or use your own LQI_MCP_TOKEN)
+AUTH="Authorization: Bearer $(cat ~/.config/lean-quantum-info/http-token)"
+
 # Inspect overview & toolchain status
-curl -s http://127.0.0.1:18438/api/v1/status
+curl -s -H "$AUTH" http://127.0.0.1:18438/api/v1/status
 
 # Search for Strong Subadditivity theorems
-curl -s "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
+curl -s -H "$AUTH" "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
 
 # Run a comment-aware epistemic audit of PhysProof's import closure
-curl -s "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
+curl -s -H "$AUTH" "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
 
-# Preview a dry-run theorem stub without writing to disk
+# Preview a dry-run theorem stub without writing to disk (needs --allow-writes)
 curl -s -X POST http://127.0.0.1:18438/api/v1/stub \
-  -H "Content-Type: application/json" \
+  -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"path":"QuantumInfo/Scratch/Demo.lean","name":"demo_bound","binders":"(n : Nat)","statement":"0 ≤ n","dry_run":true}'
 
 # Subscribe to live SSE events
-curl -N http://127.0.0.1:18438/api/v1/events
+curl -N -H "$AUTH" http://127.0.0.1:18438/api/v1/events
 ```
 
 ---
@@ -152,12 +164,16 @@ Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/c
 |---|---|---|---|
 | `repo_root` | `LQI_REPO_ROOT` | Auto-detected | Repository root enforced by path sandbox |
 | `agent_mcp_enabled` | `LQI_MCP_ENABLED` | `true` | Master kill switch (`false` returns `503` on HTTP / error on stdio) |
-| `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (or pass `--read-only`) |
-| `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | Leave empty for loopback-only (`127.0.0.1`); set a strong secret to require constant-time `Authorization: Bearer <token>` |
+| `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` (stdio), `false` (`--http`) | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (`--read-only` forces it off, `--allow-writes` forces it on) |
+| `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | HTTP bearer secret. If empty, the token file is used; it is generated on the first `--http` start if missing |
+| `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `~/.config/lean-quantum-info/http-token` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
 | `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
 
 Security guarantees:
-- **Loopback-only by default** (`127.0.0.1:18438`), rejecting non-loopback clients unless `LQI_MCP_TOKEN` / `agent_remote_token` is configured.
+- **Loopback bind by default** (`127.0.0.1:18438`).
+- **Mandatory bearer token:** every HTTP request, loopback included, must carry `Authorization: Bearer <token>`, compared in constant time. Other local users, containers and localhost reverse proxies (SSH forwarding, `tailscale serve`, tunnels) all arrive from `127.0.0.1`, so the client address is not trusted.
+- **Writes off by default in HTTP mode:** writing a `.lean` file and then checking or building it executes arbitrary code (`#eval` runs during elaboration), so write access is opt-in.
+- **Upgrading:** a server started without a token now generates one; update client configs with the `Authorization` header (`--print-config` shows where), and add `--allow-writes` if you relied on HTTP writes.
 - **Browser CSRF & DNS-rebinding defense:** Any HTTP request carrying an `Origin:` header is rejected with `403 browser_origin_forbidden`; all responses send `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Strict Repository Path Sandbox:** Write tools reject `..` traversal, absolute paths, symlink escapes, non-`.lean` files, `.git/`, `.lake/`, and protected build files (`lakefile.lean`, `lake-manifest.json`, `lean-toolchain`).
 - **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens.

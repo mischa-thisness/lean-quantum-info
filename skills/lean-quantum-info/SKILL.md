@@ -11,10 +11,10 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
 
 1. **MCP First (Fastest & Richest):**
    - **Stdio (zero daemon, zero pip deps):** `python3 mcp/lean_quantum_info_mcp.py`
-   - **Streamable HTTP:** Start `python3 mcp/lean_quantum_info_mcp.py --http --port 18438` and connect to `http://127.0.0.1:18438/mcp`.
+   - **Streamable HTTP:** Start `python3 mcp/lean_quantum_info_mcp.py --http --port 18438` and connect to `http://127.0.0.1:18438/mcp` with `Authorization: Bearer <token>` (token from `LQI_MCP_TOKEN` or `~/.config/lean-quantum-info/http-token`). Write/build tools are off over HTTP unless the server was started with `--allow-writes`.
    - Start unfamiliar sessions with `lqi_overview` (or resource `lqi://overview`) to verify toolchain, library totals, and local Lake readiness.
 2. **Local REST API / OpenAPI / SSE (Non-MCP Agents):**
-   - Discover capabilities at `GET http://127.0.0.1:18438/.well-known/agent.json` and schema at `GET http://127.0.0.1:18438/openapi.json`.
+   - Every request needs the same bearer token. Discover capabilities at `GET http://127.0.0.1:18438/.well-known/agent.json` and schema at `GET http://127.0.0.1:18438/openapi.json`.
    - Query `GET /api/v1/status`, `/api/v1/modules`, `/api/v1/declarations`, `/api/v1/module`, `/api/v1/audit`, `/api/v1/graph`, or subscribe to `GET /api/v1/events`.
    - Invoke any tool via `POST http://127.0.0.1:18438/api/v1/tool/<tool_name>`.
 3. **Direct Lake CLI Fallback (when toolchain `v4.32.2` + `.lake` cache are installed):**

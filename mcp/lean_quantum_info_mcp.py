@@ -31,6 +31,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -142,6 +143,84 @@ def default_config_path() -> Path:
     return Path.home() / ".config" / "lean-quantum-info" / "config.json"
 
 
+TOKEN_FILE_NAME = "http-token"
+
+
+def default_token_path(config_path: Optional[Path] = None) -> Path:
+    """Where the HTTP bearer token lives when it is not given inline.
+
+    LQI_MCP_TOKEN_FILE wins; otherwise the token sits next to the runtime config
+    (``~/.config/lean-quantum-info/http-token`` by default).
+    """
+    env_file = os.environ.get("LQI_MCP_TOKEN_FILE", "").strip()
+    if env_file:
+        return Path(env_file).expanduser()
+    cfg = config_path if config_path is not None else default_config_path()
+    return cfg.parent / TOKEN_FILE_NAME
+
+
+def read_token_file(path: Path) -> str:
+    """Return the first non-empty line of a token file, or "" if it is missing or unreadable."""
+    try:
+        if not path.is_file():
+            return ""
+        if os.name != "nt":
+            try:
+                if path.stat().st_mode & 0o077:
+                    sys.stderr.write(
+                        f"[{SERVER_NAME}] warning: token file {path} is readable by other users; run 'chmod 600' on it.\n"
+                    )
+            except OSError:
+                pass
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                return line.strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return ""
+
+
+def write_token_file(path: Path, token: str) -> None:
+    """Write a token to ``path`` readable only by the current user (0600 on POSIX).
+
+    On Windows the file inherits the ACL of the user profile directory, which is
+    private to the user by default.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(token + "\n")
+    try:
+        os.chmod(str(path), 0o600)
+    except OSError:
+        pass
+
+
+def ensure_http_token(config: Dict[str, Any]) -> Tuple[str, str]:
+    """Make sure HTTP mode has a bearer token; generate and persist one if none is configured.
+
+    Returns ``(source, token_file)`` where source is "configured" or "generated".
+    """
+    token = str(config.get("agent_remote_token", "") or "").strip()
+    token_file = str(config.get("agent_remote_token_file", "") or "")
+    if token:
+        return "configured", token_file
+    path = Path(token_file) if token_file else default_token_path(Path(config["config_path"]))
+    token = secrets.token_urlsafe(32)
+    write_token_file(path, token)
+    config["agent_remote_token"] = token
+    config["agent_remote_token_file"] = str(path)
+    return "generated", str(path)
+
+
+def resolve_client_token() -> str:
+    """Token the stdio proxy sends: LQI_MCP_TOKEN, else the token file the server writes."""
+    token = os.environ.get("LQI_MCP_TOKEN", "").strip()
+    if token:
+        return token
+    return read_token_file(default_token_path())
+
+
 def _parse_bool(val: Any, default: bool) -> bool:
     if isinstance(val, bool):
         return val
@@ -159,7 +238,15 @@ def _parse_bool(val: Any, default: bool) -> bool:
 def load_runtime_config(
     config_path: Optional[Path] = None,
     overrides: Optional[Dict[str, Any]] = None,
+    *,
+    http_mode: bool = False,
 ) -> Dict[str, Any]:
+    """Resolve runtime config from the config file, environment and CLI overrides.
+
+    In HTTP mode writes default to OFF: writing a .lean file and then checking or
+    building it runs arbitrary code (#eval), so a network-reachable server only
+    allows it when agent_allow_writes / LQI_ALLOW_WRITES / --allow-writes says so.
+    """
     cfg_file = config_path if config_path is not None else default_config_path()
     data: Dict[str, Any] = {}
     try:
@@ -178,13 +265,26 @@ def load_runtime_config(
     if "LQI_MCP_ENABLED" in os.environ:
         mcp_enabled = _parse_bool(os.environ["LQI_MCP_ENABLED"], mcp_enabled)
 
-    allow_writes = _parse_bool(data.get("agent_allow_writes", True), True)
+    writes_default = not http_mode
+    allow_writes = _parse_bool(data.get("agent_allow_writes", writes_default), writes_default)
     if "LQI_ALLOW_WRITES" in os.environ:
         allow_writes = _parse_bool(os.environ["LQI_ALLOW_WRITES"], allow_writes)
 
     token = str(data.get("agent_remote_token", "") or "").strip()
     if "LQI_MCP_TOKEN" in os.environ:
         token = os.environ["LQI_MCP_TOKEN"].strip()
+
+    # Token file: CLI override > LQI_MCP_TOKEN_FILE > config "agent_remote_token_file" > default.
+    token_file_raw = ""
+    if overrides and overrides.get("agent_remote_token_file"):
+        token_file_raw = str(overrides["agent_remote_token_file"])
+    elif os.environ.get("LQI_MCP_TOKEN_FILE", "").strip():
+        token_file_raw = os.environ["LQI_MCP_TOKEN_FILE"].strip()
+    elif str(data.get("agent_remote_token_file", "") or "").strip():
+        token_file_raw = str(data["agent_remote_token_file"]).strip()
+    token_file = Path(token_file_raw).expanduser() if token_file_raw else cfg_file.parent / TOKEN_FILE_NAME
+    if not token:
+        token = read_token_file(token_file)
 
     timeout_s = 120
     try:
@@ -198,6 +298,7 @@ def load_runtime_config(
         "agent_mcp_enabled": mcp_enabled,
         "agent_allow_writes": allow_writes,
         "agent_remote_token": token,
+        "agent_remote_token_file": str(token_file),
         "lake_timeout_seconds": timeout_s,
     }
     if overrides:
@@ -2100,6 +2201,7 @@ def build_agent_manifest(host: str, port: int, engine: LQIEngine) -> Dict[str, A
         "security": {
             "loopback_only_default": True,
             "browser_origin_blocked": True,
+            "bearer_token_required": True,
             "bearer_token_configured": bool(engine.config.get("agent_remote_token")),
             "repo_path_sandbox": True,
             "protected_files": sorted(PROTECTED_WRITE_FILES),
@@ -2119,6 +2221,8 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
             "license": {"name": "MIT"},
         },
         "servers": [{"url": base}],
+        "components": {"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}}},
+        "security": [{"bearerAuth": []}],
         "paths": {
             "/mcp": {
                 "post": {
@@ -2321,23 +2425,26 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
             return False
 
-        # 2. Enforce Bearer token if configured, else loopback-only
+        # 2. Bearer token is mandatory on every request, loopback included: any local
+        #    user, container or reverse proxy can reach 127.0.0.1, and write + check
+        #    amounts to running arbitrary code as the server user.
         engine = self.lqi_server.engine
         token = str(engine.config.get("agent_remote_token", "") or "").strip()
-        client_ip = str(self.client_address[0] if self.client_address else "")
-        is_loopback = client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-
-        if token:
-            auth = str(self.headers.get("Authorization", "") or "")
-            if not auth.startswith("Bearer "):
-                self._send_json(401, {"ok": False, "error": "unauthorized", "hint": "Provide Authorization: Bearer <token>."})
-                return False
-            supplied = auth[len("Bearer ") :].strip()
-            if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
-                self._send_json(401, {"ok": False, "error": "unauthorized"})
-                return False
-        elif not is_loopback:
-            self._send_json(403, {"ok": False, "error": "loopback_only"})
+        if not token:
+            # Fail closed: serve_http always provisions a token, so this is a misconfiguration.
+            self._send_json(503, {"ok": False, "error": "auth_not_configured"})
+            return False
+        auth = str(self.headers.get("Authorization", "") or "")
+        if not auth.startswith("Bearer "):
+            self._send_json(
+                401,
+                {"ok": False, "error": "unauthorized", "hint": "Provide Authorization: Bearer <token> (LQI_MCP_TOKEN or the server's token file)."},
+                {"WWW-Authenticate": 'Bearer realm="lean-quantum-info"'},
+            )
+            return False
+        supplied = auth[len("Bearer ") :].strip()
+        if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+            self._send_json(401, {"ok": False, "error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="lean-quantum-info"'})
             return False
 
         # 3. Master kill switch
@@ -2607,7 +2714,7 @@ def proxy_to_http_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     base_url = os.environ.get("LQI_MCP_URL", "").strip().rstrip("/")
     if not base_url:
         return None
-    token = os.environ.get("LQI_MCP_TOKEN", "").strip()
+    token = resolve_client_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -2660,11 +2767,24 @@ def serve_stdio(engine: LQIEngine) -> int:
 
 
 def serve_http(engine: LQIEngine, host: str, port: int) -> int:
+    token_source, token_file = ensure_http_token(engine.config)
     server = LQIHTTPServer((host, port), engine)
     actual_host, actual_port = server.server_address[0], server.server_address[1]
     sys.stderr.write(
         f"[{SERVER_NAME} v{SERVER_VERSION}] Listening on http://{actual_host}:{actual_port} "
         f"(MCP: /mcp, REST: /api/v1/*, OpenAPI: /openapi.json, SSE: /api/v1/events, repo: {engine.repo_root})\n"
+    )
+    if token_source == "generated":
+        sys.stderr.write(
+            f"[{SERVER_NAME}] Generated a bearer token and saved it to {token_file} (owner-only). "
+            "Every request must send 'Authorization: Bearer <token>'.\n"
+        )
+    else:
+        sys.stderr.write(f"[{SERVER_NAME}] Bearer token authentication enabled (token from configuration).\n")
+    sys.stderr.write(
+        f"[{SERVER_NAME}] Writes are {'ENABLED' if engine.writes_allowed() else 'disabled'}"
+        + ("" if engine.writes_allowed() else " (enable with --allow-writes or LQI_ALLOW_WRITES=1)")
+        + ".\n"
     )
     sys.stderr.flush()
     try:
@@ -2684,9 +2804,28 @@ def serve_http(engine: LQIEngine, host: str, port: int) -> int:
 def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     script_path = str(Path(__file__).resolve())
     url = f"http://{host}:{port}/mcp"
+    # The HTTP server requires a bearer token. The token itself is never printed here:
+    # replace the placeholder with the contents of the token file (or LQI_MCP_TOKEN).
+    auth_placeholder = "Bearer <contents of ~/.config/lean-quantum-info/http-token or LQI_MCP_TOKEN>"
     c = client.lower()
     if c == "vscode":
-        out: Dict[str, Any] = {"servers": {"lean-quantum-info": {"type": "http", "url": url}}}
+        out: Dict[str, Any] = {
+            "inputs": [
+                {
+                    "type": "promptString",
+                    "id": "lqi-mcp-token",
+                    "description": "lean-quantum-info HTTP bearer token (see ~/.config/lean-quantum-info/http-token)",
+                    "password": True,
+                }
+            ],
+            "servers": {
+                "lean-quantum-info": {
+                    "type": "http",
+                    "url": url,
+                    "headers": {"Authorization": "Bearer ${input:lqi-mcp-token}"},
+                }
+            },
+        }
     elif c in ("stdio", "claude"):
         out = {
             "mcpServers": {
@@ -2698,7 +2837,7 @@ def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAU
         }
     else:
         # http, cursor, antigravity, codex
-        out = {"mcpServers": {"lean-quantum-info": {"url": url}}}
+        out = {"mcpServers": {"lean-quantum-info": {"url": url, "headers": {"Authorization": auth_placeholder}}}}
     print(json.dumps(out, indent=2))
 
 
@@ -2911,6 +3050,20 @@ def run_self_test(repo_root: Path) -> int:
             st_unauth, _, _ = _http_call(port, "GET", "/api/v1/status")
             check("HTTP auth rejects missing Bearer token (401)", st_unauth == 401)
 
+            st_wrong, _, _ = _http_call(port, "GET", "/api/v1/status", headers={"Authorization": "Bearer wrong-token"})
+            check("HTTP auth rejects wrong Bearer token (401)", st_wrong == 401)
+
+            st_unauth_ag, _, _ = _http_call(port, "GET", "/.well-known/agent.json")
+            check("HTTP auth required for /.well-known/agent.json too (401)", st_unauth_ag == 401)
+
+            st_unauth_w, _, _ = _http_call(
+                port, "POST", "/api/v1/write", body={"path": "QuantumInfo/Evil.lean", "content": "-- x\n"}
+            )
+            check(
+                "HTTP auth blocks unauthenticated loopback write (401)",
+                st_unauth_w == 401 and not (ws / "QuantumInfo" / "Evil.lean").exists(),
+            )
+
             # Browser Origin rejected (403)
             st_orig, _, _ = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Origin": "https://evil.example"})
             check("HTTP CSRF blocks Origin header (403)", st_orig == 403)
@@ -2957,6 +3110,52 @@ def run_self_test(repo_root: Path) -> int:
             srv.shutdown()
             srv.server_close()
 
+    # 3. HTTP trust model: writes off by default in --http mode, token always provisioned
+    with tempfile.TemporaryDirectory(prefix="lqi_selftest_auth_") as tmp_auth:
+        auth_dir = Path(tmp_auth)
+        saved_env = {k: os.environ.pop(k) for k in ("LQI_ALLOW_WRITES", "LQI_MCP_TOKEN", "LQI_MCP_TOKEN_FILE") if k in os.environ}
+        try:
+            empty_cfg_path = auth_dir / "empty" / "config.json"
+            http_cfg = load_runtime_config(config_path=empty_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
+            check("--http mode defaults agent_allow_writes to false", http_cfg["agent_allow_writes"] is False)
+            stdio_cfg = load_runtime_config(config_path=empty_cfg_path, overrides={"repo_root": str(repo_root)})
+            check("stdio mode keeps agent_allow_writes default true", stdio_cfg["agent_allow_writes"] is True)
+
+            explicit_cfg_path = auth_dir / "explicit" / "config.json"
+            explicit_cfg_path.parent.mkdir(parents=True)
+            explicit_cfg_path.write_text(json.dumps({"agent_allow_writes": True}), encoding="utf-8")
+            explicit_cfg = load_runtime_config(config_path=explicit_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
+            check("--http mode honours explicit agent_allow_writes=true", explicit_cfg["agent_allow_writes"] is True)
+
+            source, tok_file = ensure_http_token(http_cfg)
+            tok_path = Path(tok_file)
+            generated = str(http_cfg.get("agent_remote_token", ""))
+            check(
+                "HTTP token generated and saved next to config",
+                source == "generated" and len(generated) >= 32 and tok_path.parent == empty_cfg_path.parent
+                and read_token_file(tok_path) == generated,
+            )
+            if os.name != "nt":
+                check("HTTP token file is owner-only (0600)", (tok_path.stat().st_mode & 0o777) == 0o600)
+            reload_cfg = load_runtime_config(config_path=empty_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
+            check("HTTP token file reused on restart", reload_cfg["agent_remote_token"] == generated)
+
+            # A server whose engine somehow has no token must fail closed, even for loopback clients.
+            no_tok_cfg = dict(http_cfg)
+            no_tok_cfg["agent_remote_token"] = ""
+            srv2 = LQIHTTPServer(("127.0.0.1", 0), LQIEngine(no_tok_cfg), sse_keepalive_seconds=1.0)
+            port2 = srv2.server_address[1]
+            t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+            t2.start()
+            try:
+                st_nt, _, txt_nt = _http_call(port2, "GET", "/api/v1/status")
+                check("HTTP without configured token fails closed (503)", st_nt == 503 and "auth_not_configured" in txt_nt)
+            finally:
+                srv2.shutdown()
+                srv2.server_close()
+        finally:
+            os.environ.update(saved_env)
+
     if failures:
         print(f"\nSelf-test FAILED ({len(failures)} failures): {', '.join(failures)}")
         return 1
@@ -2979,6 +3178,11 @@ def main() -> None:
     parser.add_argument("--token", default=None, help="Optional Bearer token (or set LQI_MCP_TOKEN)")
     parser.add_argument("--read-only", action="store_true", help="Disable write/build tools (sets agent_allow_writes=false)")
     parser.add_argument(
+        "--allow-writes",
+        action="store_true",
+        help="Enable write/build tools in --http mode, where they are off by default (write + check runs arbitrary Lean code)",
+    )
+    parser.add_argument(
         "--print-config",
         choices=["http", "stdio", "claude", "cursor", "antigravity", "codex", "vscode"],
         help="Print ready-to-paste MCP client configuration JSON and exit",
@@ -2995,10 +3199,14 @@ def main() -> None:
         overrides["repo_root"] = args.repo
     if args.token is not None:
         overrides["agent_remote_token"] = args.token
+    if args.read_only and args.allow_writes:
+        parser.error("--read-only and --allow-writes are mutually exclusive")
     if args.read_only:
         overrides["agent_allow_writes"] = False
+    elif args.allow_writes:
+        overrides["agent_allow_writes"] = True
 
-    cfg = load_runtime_config(overrides=overrides)
+    cfg = load_runtime_config(overrides=overrides, http_mode=bool(args.http))
     repo_root = Path(cfg["repo_root"]).resolve()
 
     if args.self_test:
