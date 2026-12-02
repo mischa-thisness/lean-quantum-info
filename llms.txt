@@ -12,7 +12,7 @@
 
 ## Library Snapshot (`leanprover/lean4:v4.32.2`)
 - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`)
-- **PhysProof 5-module closure** (`QuantumInfo.Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`, `Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — 45 transitive local modules, 0 custom axioms, 0 sorrys in `SSA.lean`)
+- **PhysProof closure** (defined by `QuantumInfo/PhysProof.lean`, build with `lake build QuantumInfo.PhysProof`: `QuantumInfo.Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`, `Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — 45 transitive local modules, 0 custom axioms, 0 sorrys in `SSA.lean`)
 - **Upstream Provenance:** Fork of [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/Lean-QuantumInfo) (Copyright 2024 Alex Meiburg, MIT License)
 
 ## MCP Tools (10)
@@ -25,7 +25,7 @@
 - `lqi_check_module` (read-only): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
 - `lqi_write_module` (write): Sandboxed `.lean` create/overwrite/`replace_text`/`replace_range` with `dry_run` diff preview, backup, and optional post-write Lean check
 - `lqi_append_theorem_stub` (write): Append typed theorem/lemma `sorry` stub enforcing typed-sorry-over-weakening
-- `lqi_run_build` (write/action): Run `lake build <target>` (including `target="physproof_closure"`) with timeout and root-vs-cascade error breakdown
+- `lqi_run_build` (write/action): Run `lake build <target>` (including `target="physproof_closure"`, which builds `QuantumInfo.PhysProof`) with timeout and root-vs-cascade error breakdown
 
 ## MCP Resources (4) & Prompts (3)
 - **Resources:** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain`

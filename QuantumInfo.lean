@@ -6,25 +6,25 @@ Authors: Alex Meiburg
 --Mathlib imports
 import QuantumInfo.ForMathlib
 
+--The modules imported by the downstream PhysProof project
+import QuantumInfo.PhysProof
+
 --Code
 import QuantumInfo.Finite.Channel.DegradableOrder
 import QuantumInfo.Finite.CPTPMap
 import QuantumInfo.Finite.Distance
-import QuantumInfo.Finite.Qubit.Basic
-import QuantumInfo.Finite.ResourceTheory.FreeState
 -- import QuantumInfo.Finite.ResourceTheory.ResourceTheory --Commenting out for now -- pretty broken
-import QuantumInfo.Finite.ResourceTheory.SteinsLemma
 import QuantumInfo.Finite.Braket
-import QuantumInfo.Finite.Capacity
-import QuantumInfo.Finite.Ensemble
-import QuantumInfo.Finite.Entanglement
-import QuantumInfo.Finite.Entropy
+import QuantumInfo.Finite.Entropy.VonNeumann
+import QuantumInfo.Finite.Entropy.SSA
 -- import QuantumInfo.Finite.AxiomatizedEntropy.Defs --Experimental
 -- import QuantumInfo.Finite.AxiomatizedEntropy.Renyi --Experimental
 import QuantumInfo.Finite.MState
-import QuantumInfo.Finite.Pinching
-import QuantumInfo.Finite.POVM
 import QuantumInfo.Finite.Unitary
+
+--Modules that do not compile on the pinned toolchain are imported from
+--`QuantumInfo.Experimental` instead, so that the default `lake build` stays green.
+--Move an import back here once its module builds again.
 
 --Documentation without code
 import QuantumInfo.Finite.Capacity_doc

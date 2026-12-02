@@ -18,8 +18,9 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
    - Query `GET /api/v1/status`, `/api/v1/modules`, `/api/v1/declarations`, `/api/v1/module`, `/api/v1/audit`, `/api/v1/graph`, or subscribe to `GET /api/v1/events`.
    - Invoke any tool via `POST http://127.0.0.1:18438/api/v1/tool/<tool_name>`.
 3. **Direct Lake CLI Fallback (when toolchain `v4.32.2` + `.lake` cache are installed):**
-   - Build PhysProof's 5-module closure:
-     `lake build QuantumInfo.Finite.MState QuantumInfo.Finite.CPTPMap.Bundled QuantumInfo.Finite.CPTPMap.CPTP QuantumInfo.Finite.Entropy.VonNeumann QuantumInfo.Finite.Entropy.SSA`
+   - Build PhysProof's closure (the modules listed in `QuantumInfo/PhysProof.lean`):
+     `lake build QuantumInfo.PhysProof`
+   - Build the default target (everything except `QuantumInfo/Experimental.lean`): `lake build`
 
 ## High-Signal Tool Selection
 

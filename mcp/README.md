@@ -101,7 +101,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 | `lqi_check_module` | Yes | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status) |
 | `lqi_write_module` | No | Safely create, overwrite, or surgically edit (`replace_text` / `replace_range`) a `.lean` module inside the repo sandbox with `dry_run` diff preview, automatic `.lqi-mcp-backups/` backup, and optional post-write Lean check |
 | `lqi_append_theorem_stub` | No | Append a properly typed `theorem` or `lemma` stub ending in `sorry`, enforcing **typed-sorry-over-weakening** (rejects vacuous `True`, `1 = 1`, etc. and duplicate names) |
-| `lqi_run_build` | No | Trigger `lake build <target>` (including shortcut `target: "physproof_closure"`) with timeout and root-vs-cascade (`bad import`) error breakdown |
+| `lqi_run_build` | No | Trigger `lake build <target>` (including shortcut `target: "physproof_closure"`, which builds the `QuantumInfo.PhysProof` aggregator) with timeout and root-vs-cascade (`bad import`) error breakdown |
 
 ### 4 Live Resources (`resources/read`)
 - `lqi://overview` — Live repository summary JSON

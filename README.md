@@ -135,13 +135,14 @@ See [mcp/README.md](mcp/README.md) for complete schemas, Bearer token auth, and 
 
 This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/Lean-QuantumInfo) and updates the toolchain to **`leanprover/lean4:v4.32.2`** (with Mathlib `v4.32.2` pinned in [lake-manifest.json](lake-manifest.json)) so downstream **PhysProof** formalizations compile reproducibly.
 
-- **Green on `v4.32.2` (PhysProof 5-module closure):**
+- **Green on `v4.32.2` (PhysProof closure):** the modules PhysProof imports are listed once, in [`QuantumInfo/PhysProof.lean`](QuantumInfo/PhysProof.lean) (build target `QuantumInfo.PhysProof`):
   - `QuantumInfo.Finite.MState`
   - `QuantumInfo.Finite.CPTPMap.Bundled`
   - `QuantumInfo.Finite.CPTPMap.CPTP`
   - `QuantumInfo.Finite.Entropy.VonNeumann`
   - `QuantumInfo.Finite.Entropy.SSA`
-- **Out-of-closure upstream debt:** Five files outside PhysProof's import closure (`Finite/Entropy/Relative.lean`, `ForMathlib/LimSupInf.lean`, `Finite/POVM.lean`, `Finite/Qubit/Basic.lean`, `Finite/Ensemble.lean`) still carry pre-existing `v4.31`/`v4.32` breakage documented in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
+- **Default build:** plain `lake build` builds the root `QuantumInfo` module, which imports the PhysProof aggregator and every module that compiles on `v4.32.2`.
+- **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke five files (`Finite/Entropy/Relative.lean`, `ForMathlib/LimSupInf.lean`, `Finite/POVM.lean`, `Finite/Qubit/Basic.lean`, `Finite/Ensemble.lean`; see [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md)). They and the modules that import them are collected in [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until they are repaired.
 
 ---
 
@@ -158,13 +159,11 @@ cd lean-quantum-info
 # Download precompiled Mathlib v4.32.2 oleans
 lake exe cache get
 
-# Build the verified PhysProof 5-module closure
-lake build \
-  QuantumInfo.Finite.MState \
-  QuantumInfo.Finite.CPTPMap.Bundled \
-  QuantumInfo.Finite.CPTPMap.CPTP \
-  QuantumInfo.Finite.Entropy.VonNeumann \
-  QuantumInfo.Finite.Entropy.SSA
+# Build the PhysProof closure (the modules listed in QuantumInfo/PhysProof.lean)
+lake build QuantumInfo.PhysProof
+
+# Or build everything in the default target (includes the closure)
+lake build
 ```
 
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)

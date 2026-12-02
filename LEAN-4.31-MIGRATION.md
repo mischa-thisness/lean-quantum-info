@@ -399,8 +399,9 @@ grep "^error: " build.log | grep -c  "bad import"   # cascade
 
 ## Remaining out-of-closure breakage (NOT this migration's work)
 
-A full `lake build` of the fork still fails with **56 errors in 5 files**, none
-of which PhysProof imports and none of which import `SSA.lean`:
+Before these modules were split out of the default target, a full `lake build`
+of the fork failed with **56 errors in 5 files**, none of which PhysProof
+imports and none of which import `SSA.lean`:
 
 | file | errors |
 |---|---|
@@ -411,8 +412,15 @@ of which PhysProof imports and none of which import `SSA.lean`:
 | `QuantumInfo/Finite/Ensemble.lean` | 1 |
 
 `ResourceTheory/SteinsLemma.lean` is also outside the closure (see the
-accidental-commit note above). These are upstream-fork debt, not PhysProof
-blockers; `lake build <the five modules>` is the gate that matters.
+accidental-commit note above). This breakage was introduced by the fork's own
+toolchain bumps (upstream was on `v4.28.0`); it is not inherited upstream debt,
+but it does not block PhysProof.
+
+These files, and every module that imports one of them, are now imported only
+from `QuantumInfo/Experimental.lean`, which the root `QuantumInfo` module does
+not import. Plain `lake build` is therefore green, and `lake build
+QuantumInfo.PhysProof` builds exactly the PhysProof closure. Move a module back
+into `QuantumInfo.lean` once it compiles again.
 
 ## After SSA is green
 

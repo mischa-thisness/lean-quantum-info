@@ -14,17 +14,15 @@ This repository (`mischa-thisness/lean-quantum-info`) is an MIT-licensed compati
 ## Engineering & Formalization Standards
 
 ### 1. Keep the PhysProof Import Closure Green
-Before opening a pull request that edits `.lean` files, verify that all five modules in PhysProof's import closure build cleanly on `leanprover/lean4:v4.32.2`:
+Before opening a pull request that edits `.lean` files, verify that the default target (which includes PhysProof's import closure, defined in `QuantumInfo/PhysProof.lean`) builds cleanly on `leanprover/lean4:v4.32.2`:
 
 ```bash
 lake exe cache get
-lake build \
-  QuantumInfo.Finite.MState \
-  QuantumInfo.Finite.CPTPMap.Bundled \
-  QuantumInfo.Finite.CPTPMap.CPTP \
-  QuantumInfo.Finite.Entropy.VonNeumann \
-  QuantumInfo.Finite.Entropy.SSA
+lake build                      # default target, must stay green
+lake build QuantumInfo.PhysProof  # just the PhysProof closure
 ```
+
+Modules that do not compile yet live in `QuantumInfo/Experimental.lean`, outside the default target. When you repair one, move its import back into `QuantumInfo.lean` and remove it from `Experimental.lean`.
 
 ### 2. Typed-Sorry-Over-Weakening & Epistemic Hygiene
 - **Never weaken a theorem statement** or replace a goal with a vacuous proposition (`True`, `1 = 1`) just to pass compilation.

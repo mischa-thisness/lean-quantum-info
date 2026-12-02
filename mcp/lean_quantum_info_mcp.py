@@ -62,6 +62,10 @@ SUPPORTED_PROTOCOLS = {
     "2026-01-26",
 }
 
+# The PhysProof closure is defined by the imports of this aggregator module
+# (QuantumInfo/PhysProof.lean). PHYSPROOF_CLOSURE_ROOTS is only the fallback
+# used when the aggregator file is missing (e.g. a checkout older than it).
+PHYSPROOF_AGGREGATOR = "QuantumInfo.PhysProof"
 PHYSPROOF_CLOSURE_ROOTS = [
     "QuantumInfo.Finite.MState",
     "QuantumInfo.Finite.CPTPMap.Bundled",
@@ -1038,9 +1042,15 @@ def scan_repository(repo_root: Path) -> Dict[str, Any]:
     for m in imported_by:
         imported_by[m] = sorted(set(imported_by[m]))
 
-    # Compute transitive local import closure of PhysProof's 5 imported modules
+    # Compute transitive local import closure of the modules PhysProof imports.
+    # The roots are the local imports of QuantumInfo/PhysProof.lean; the
+    # aggregator itself is not counted as part of the closure.
+    if PHYSPROOF_AGGREGATOR in local_mod_set:
+        pp_roots = list(imports_local.get(PHYSPROOF_AGGREGATOR, []))
+    else:
+        pp_roots = [r for r in PHYSPROOF_CLOSURE_ROOTS if r in local_mod_set]
     pp_closure: Set[str] = set()
-    stack = [r for r in PHYSPROOF_CLOSURE_ROOTS if r in local_mod_set]
+    stack = list(pp_roots)
     while stack:
         cur = stack.pop()
         if cur in pp_closure:
@@ -1056,6 +1066,8 @@ def scan_repository(repo_root: Path) -> Dict[str, Any]:
         "imports_external": imports_external,
         "imported_by": imported_by,
         "physproof_closure": sorted(pp_closure),
+        "physproof_roots": pp_roots,
+        "physproof_aggregator": PHYSPROOF_AGGREGATOR if PHYSPROOF_AGGREGATOR in local_mod_set else None,
     }
 
 
@@ -1379,7 +1391,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_run_build",
         "Run Lake Build Target",
-        "Trigger 'lake build <target>' (or target='physproof_closure' for the 5 PhysProof modules) with timeout, structured root-vs-cascade error counts, and clean toolchain checks.",
+        "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, and clean toolchain checks.",
         {
             "target": {"type": "string", "description": "Optional Lake build target (e.g. 'QuantumInfo.Finite.Entropy.SSA' or 'physproof_closure'; empty builds default target)."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
@@ -1499,7 +1511,9 @@ class LQIEngine:
             },
             "by_library": by_lib,
             "physproof_closure": {
-                "root_modules": PHYSPROOF_CLOSURE_ROOTS,
+                "aggregator": scan["physproof_aggregator"],
+                "build_target": scan["physproof_aggregator"] or " ".join(scan["physproof_roots"]),
+                "root_modules": scan["physproof_roots"],
                 "transitive_module_count": len(pp_set),
                 "sorry_lines": pp_sorrys,
                 "axiom_count": pp_axioms,
@@ -2202,7 +2216,11 @@ class LQIEngine:
 
         targets: List[str] = []
         if raw_target == "physproof_closure":
-            targets = list(PHYSPROOF_CLOSURE_ROOTS)
+            agg_rel = Path(*PHYSPROOF_AGGREGATOR.split(".")).with_suffix(".lean")
+            if (self.repo_root / agg_rel).is_file():
+                targets = [PHYSPROOF_AGGREGATOR]
+            else:
+                targets = list(PHYSPROOF_CLOSURE_ROOTS)
         elif raw_target:
             if not SAFE_TARGET_RX.match(raw_target):
                 return False, {"ok": False, "error": "invalid_build_target", "target": raw_target}
@@ -3482,6 +3500,15 @@ def run_self_test(repo_root: Path) -> int:
             and ov["physproof_closure"]["axiom_free"]
             and ov["physproof_closure"]["ssa_sorry_count"] == 0,
             str(ov.get("physproof_closure")),
+        )
+        pp_ov = ov.get("physproof_closure", {}) if ok_ov else {}
+        check(
+            "PhysProof closure read from QuantumInfo.PhysProof aggregator",
+            pp_ov.get("aggregator") == PHYSPROOF_AGGREGATOR
+            and pp_ov.get("build_target") == PHYSPROOF_AGGREGATOR
+            and sorted(pp_ov.get("root_modules", [])) == sorted(PHYSPROOF_CLOSURE_ROOTS)
+            and PHYSPROOF_AGGREGATOR not in scan_repository(repo_root)["physproof_closure"],
+            str(pp_ov),
         )
 
         ok_lm, lm = ro_engine.execute_tool("lqi_list_modules", {"library": "QuantumInfo", "sort_by": "lines", "limit": 20})
