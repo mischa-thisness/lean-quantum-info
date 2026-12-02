@@ -124,6 +124,26 @@ TRIVIAL_STATEMENTS_NORM = {
 
 SECRET_KEY_SUBSTRINGS = ("token", "secret", "password", "passwd", "api_key", "apikey", "credential")
 
+# Host header values the HTTP server answers to (with the server's own port). Anything
+# else, e.g. a DNS-rebinding name, needs an explicit agent_allowed_hosts entry.
+LOOPBACK_HOST_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+# User-supplied regexes run in a separate, killable process: CPython's re holds the
+# GIL, so a catastrophic pattern would otherwise freeze the whole server.
+MAX_REGEX_PATTERN_LENGTH = 256
+REGEX_TIMEOUT_SECONDS = 5.0
+_REGEX_WORKER_SRC = (
+    "import json, re, sys\n"
+    "d = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n"
+    "try:\n"
+    "    rx = re.compile(d['pattern'], d['flags'])\n"
+    "except re.error as exc:\n"
+    "    sys.stdout.write(json.dumps({'error': str(exc)}))\n"
+    "    sys.exit(0)\n"
+    "hits = [i for i, row in enumerate(d['rows']) if any(rx.search(t) for t in row)]\n"
+    "sys.stdout.write(json.dumps({'hits': hits}))\n"
+)
+
 
 # ---------------------------------------------------------------------------
 # Configuration, Security & Path Sandbox Helpers
@@ -286,6 +306,10 @@ def load_runtime_config(
     if not token:
         token = read_token_file(token_file)
 
+    allowed_hosts = _parse_host_list(data.get("agent_allowed_hosts", []))
+    if "LQI_MCP_ALLOWED_HOSTS" in os.environ:
+        allowed_hosts = _parse_host_list(os.environ["LQI_MCP_ALLOWED_HOSTS"])
+
     timeout_s = 120
     try:
         timeout_s = max(5, min(1800, int(data.get("lake_timeout_seconds", 120))))
@@ -299,6 +323,7 @@ def load_runtime_config(
         "agent_allow_writes": allow_writes,
         "agent_remote_token": token,
         "agent_remote_token_file": str(token_file),
+        "agent_allowed_hosts": allowed_hosts,
         "lake_timeout_seconds": timeout_s,
     }
     if overrides:
@@ -307,6 +332,106 @@ def load_runtime_config(
                 resolved[k] = v
     resolved["repo_root"] = str(Path(resolved["repo_root"]).expanduser().resolve())
     return resolved
+
+
+def _split_host_header(value: str) -> Optional[Tuple[str, Optional[int]]]:
+    """Split a Host header into (lower-case name, port or None); None if malformed."""
+    v = (value or "").strip().lower()
+    if not v:
+        return None
+    if v.startswith("["):
+        end = v.find("]")
+        if end == -1:
+            return None
+        name, rest = v[: end + 1], v[end + 1 :]
+        if not rest:
+            return name, None
+        if not rest.startswith(":"):
+            return None
+        port_s = rest[1:]
+    elif v.count(":") == 1:
+        name, port_s = v.split(":")
+    elif ":" in v:
+        return None  # unbracketed IPv6 is not a valid Host value
+    else:
+        return v.rstrip("."), None
+    if not port_s.isdigit() or not name:
+        return None
+    return name.rstrip("."), int(port_s)
+
+
+def host_header_allowed(value: Optional[str], port: int, bind_host: str, extra_hosts: Iterable[str]) -> bool:
+    """DNS-rebinding defence: accept only Host values that name this server.
+
+    Loopback names (and the bind address, if specific) must carry the server's port.
+    Entries in ``extra_hosts`` (agent_allowed_hosts / LQI_MCP_ALLOWED_HOSTS, for a
+    reverse proxy) match any port when given as ``name`` or one port as ``name:port``.
+    """
+    parsed = _split_host_header(value or "")
+    if parsed is None:
+        return False
+    name, hport = parsed
+    effective_port = hport if hport is not None else 80
+    local_names = set(LOOPBACK_HOST_NAMES)
+    bh = (bind_host or "").strip().lower()
+    if bh and bh not in ("0.0.0.0", "::"):
+        local_names.add(f"[{bh}]" if ":" in bh else bh)
+    if name in local_names and effective_port == port:
+        return True
+    for entry in extra_hosts:
+        ep = _split_host_header(str(entry))
+        if ep is None:
+            continue
+        en, eport = ep
+        if en == name and (eport is None or eport == effective_port):
+            return True
+    return False
+
+
+def _parse_host_list(val: Any) -> List[str]:
+    if isinstance(val, str):
+        items = val.split(",")
+    elif isinstance(val, (list, tuple)):
+        items = [str(x) for x in val]
+    else:
+        return []
+    return [x.strip() for x in items if x and x.strip()]
+
+
+def regex_match_isolated(
+    pattern: str,
+    flags: int,
+    rows: List[List[str]],
+    timeout: float = REGEX_TIMEOUT_SECONDS,
+) -> Tuple[Optional[Set[int]], Optional[str], str]:
+    """Return indices of rows where any string matches ``pattern``, computed in a child process.
+
+    Returns ``(hits, None, "")`` on success or ``(None, error_code, detail)``.
+    """
+    if len(pattern) > MAX_REGEX_PATTERN_LENGTH:
+        return None, "regex_too_long", f"Regex patterns are limited to {MAX_REGEX_PATTERN_LENGTH} characters."
+    if not sys.executable:
+        return None, "regex_unavailable", "No Python interpreter path available to run the regex worker."
+    payload = json.dumps({"pattern": pattern, "flags": int(flags), "rows": rows}).encode("utf-8")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _REGEX_WORKER_SRC],
+            input=payload,
+            capture_output=True,
+            timeout=timeout,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "regex_timeout", f"Pattern did not finish within {timeout:g}s (likely catastrophic backtracking)."
+    except OSError as exc:
+        return None, "regex_worker_failed", str(exc)
+    try:
+        out = json.loads(proc.stdout.decode("utf-8"))
+    except Exception:
+        return None, "regex_worker_failed", proc.stderr.decode("utf-8", errors="replace")[-400:]
+    if "error" in out:
+        return None, "invalid_regex", str(out["error"])
+    return {int(i) for i in out.get("hits", [])}, None, ""
 
 
 def redact_secrets(obj: Any) -> Any:
@@ -984,7 +1109,11 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         "Search theorem, lemma, def, structure, class, instance, abbrev, axiom, inductive, and opaque declarations by substring or regex with file, line, namespace, signature, docstring, and sorry status.",
         {
             "query": {"type": "string", "description": "Substring or regex to match against declaration name, full name, or signature."},
-            "regex": {"type": "boolean", "default": False},
+            "regex": {
+                "type": "boolean",
+                "default": False,
+                "description": f"Treat query as a Python regex (at most {MAX_REGEX_PATTERN_LENGTH} characters, matched in a separate process with a {REGEX_TIMEOUT_SECONDS:g}s timeout).",
+            },
             "kind": {"type": "string", "enum": ["all"] + list(DECL_KINDS), "default": "all"},
             "namespace": {"type": "string", "description": "Optional namespace substring filter."},
             "module": {"type": "string", "description": "Optional module/path substring filter."},
@@ -1291,18 +1420,17 @@ class LQIEngine:
         limit = max(1, min(250, int(args.get("limit", 50))))
 
         flags = 0 if case_sensitive else re.IGNORECASE
-        if use_regex:
-            try:
-                rx = re.compile(query, flags)
-            except re.error as exc:
-                return False, {"ok": False, "error": "invalid_regex", "detail": str(exc)}
-        else:
-            rx = re.compile(re.escape(query), flags)
+        if use_regex and len(query) > MAX_REGEX_PATTERN_LENGTH:
+            return False, {
+                "ok": False,
+                "error": "regex_too_long",
+                "detail": f"Regex patterns are limited to {MAX_REGEX_PATTERN_LENGTH} characters.",
+            }
 
         scan = scan_repository(self.repo_root)
         matches: List[Dict[str, Any]] = []
-        total_matched = 0
 
+        candidates: List[Dict[str, Any]] = []
         for m in sorted(scan["modules"].keys()):
             info = scan["modules"][m]
             if mod_filter and mod_filter.lower() not in m.lower() and mod_filter.lower() not in info["path"].lower():
@@ -1316,25 +1444,38 @@ class LQIEngine:
                     ns_hay = f"{d['namespace']}.{d['full_name']}"
                     if ns_filter.lower() not in ns_hay.lower():
                         continue
-                if rx.search(d["name"]) or rx.search(d["full_name"]) or rx.search(d["signature"]):
-                    total_matched += 1
-                    if len(matches) < limit:
-                        matches.append(
-                            {
-                                "name": d["name"],
-                                "full_name": d["full_name"],
-                                "namespace": d["namespace"],
-                                "kind": d["kind"],
-                                "modifiers": d["modifiers"],
-                                "module": d["module"],
-                                "path": d["path"],
-                                "line": d["line"],
-                                "end_line": d["end_line"],
-                                "signature": d["signature"],
-                                "has_sorry": d["has_sorry"],
-                                "doc": (d["doc"][:240] + "...") if len(d["doc"]) > 240 else d["doc"],
-                            }
-                        )
+                candidates.append(d)
+
+        if use_regex:
+            # Caller-supplied pattern: match in a killable child process with a timeout.
+            hits, rx_err, rx_detail = regex_match_isolated(
+                query, flags, [[d["name"], d["full_name"], d["signature"]] for d in candidates]
+            )
+            if hits is None:
+                return False, {"ok": False, "error": rx_err, "detail": rx_detail}
+            selected = [d for i, d in enumerate(candidates) if i in hits]
+        else:
+            rx = re.compile(re.escape(query), flags)
+            selected = [d for d in candidates if rx.search(d["name"]) or rx.search(d["full_name"]) or rx.search(d["signature"])]
+
+        total_matched = len(selected)
+        for d in selected[:limit]:
+            matches.append(
+                {
+                    "name": d["name"],
+                    "full_name": d["full_name"],
+                    "namespace": d["namespace"],
+                    "kind": d["kind"],
+                    "modifiers": d["modifiers"],
+                    "module": d["module"],
+                    "path": d["path"],
+                    "line": d["line"],
+                    "end_line": d["end_line"],
+                    "signature": d["signature"],
+                    "has_sorry": d["has_sorry"],
+                    "doc": (d["doc"][:240] + "...") if len(d["doc"]) > 240 else d["doc"],
+                }
+            )
 
         return True, {
             "ok": True,
@@ -2420,7 +2561,22 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _check_security(self, allow_when_disabled: bool = False) -> bool:
-        # 1. Block browser CSRF / DNS rebinding via Origin header
+        # 0. DNS-rebinding defence: the Host header must name this server. Browsers omit
+        #    Origin on same-origin GETs, so the Origin check alone does not cover rebinding.
+        engine = self.lqi_server.engine
+        if not host_header_allowed(
+            self.headers.get("Host"),
+            int(self.lqi_server.server_address[1]),
+            str(self.lqi_server.server_address[0]),
+            engine.config.get("agent_allowed_hosts") or [],
+        ):
+            self._send_json(
+                403,
+                {"ok": False, "error": "invalid_host", "hint": "Host must be 127.0.0.1/localhost:<port>, or listed in agent_allowed_hosts / LQI_MCP_ALLOWED_HOSTS."},
+            )
+            return False
+
+        # 1. Block browser CSRF via Origin header
         if self.headers.get("Origin"):
             self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
             return False
@@ -2428,8 +2584,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
         # 2. Bearer token is mandatory on every request, loopback included: any local
         #    user, container or reverse proxy can reach 127.0.0.1, and write + check
         #    amounts to running arbitrary code as the server user.
-        engine = self.lqi_server.engine
-        token = str(engine.config.get("agent_remote_token", "") or "").strip()
+        token =str(engine.config.get("agent_remote_token", "") or "").strip()
         if not token:
             # Fail closed: serve_http always provisions a token, so this is a misconfiguration.
             self._send_json(503, {"ok": False, "error": "auth_not_configured"})
@@ -2943,6 +3098,40 @@ def run_self_test(repo_root: Path) -> int:
         ok_sd, sd = ro_engine.execute_tool("lqi_search_declarations", {"query": "MState", "kind": "structure"})
         check("lqi_search_declarations (structure MState)", ok_sd and any(d["name"] == "MState" for d in sd["declarations"]))
 
+        ok_rx, rx_res = ro_engine.execute_tool("lqi_search_declarations", {"query": "^MState$", "regex": True, "kind": "structure"})
+        check("lqi_search_declarations regex runs in isolated worker", ok_rx and any(d["name"] == "MState" for d in rx_res["declarations"]), str(rx_res)[:300])
+
+        ok_long, long_res = ro_engine.execute_tool("lqi_search_declarations", {"query": "a" * (MAX_REGEX_PATTERN_LENGTH + 1), "regex": True})
+        check("lqi_search_declarations rejects over-long regex", (not ok_long) and long_res.get("error") == "regex_too_long")
+
+        ok_bad, bad_res = ro_engine.execute_tool("lqi_search_declarations", {"query": "(unclosed", "regex": True})
+        check("lqi_search_declarations reports invalid regex", (not ok_bad) and bad_res.get("error") == "invalid_regex")
+
+        t_rx = time.monotonic()
+        hits_cat, err_cat, _ = regex_match_isolated("(a+)+$", 0, [["a" * 40 + "!"]], timeout=1.0)
+        check(
+            "catastrophic regex is killed by timeout",
+            hits_cat is None and err_cat == "regex_timeout" and time.monotonic() - t_rx < 10.0,
+        )
+
+        check(
+            "Host allowlist accepts loopback names with the server port",
+            all(host_header_allowed(h, 18438, "127.0.0.1", []) for h in ("127.0.0.1:18438", "localhost:18438", "LOCALHOST.:18438", "[::1]:18438")),
+        )
+        check(
+            "Host allowlist rejects rebinding names, wrong ports and malformed values",
+            not any(
+                host_header_allowed(h, 18438, "127.0.0.1", [])
+                for h in ("evil.example:18438", "127.0.0.1:80", "127.0.0.1", "localhost:18439", "", None, "a:b:c", "[::1")
+            ),
+        )
+        check(
+            "Host allowlist honours agent_allowed_hosts entries",
+            host_header_allowed("proxy.example", 18438, "127.0.0.1", ["proxy.example"])
+            and host_header_allowed("proxy.example:8443", 18438, "127.0.0.1", ["proxy.example:8443"])
+            and not host_header_allowed("proxy.example:9000", 18438, "127.0.0.1", ["proxy.example:8443"]),
+        )
+
         ok_rm, rm = ro_engine.execute_tool("lqi_read_module", {"module": "QuantumInfo.Finite.MState", "declaration": "MState"})
         check("lqi_read_module (declaration MState)", ok_rm and "structure MState" in rm["content"])
 
@@ -3067,6 +3256,23 @@ def run_self_test(repo_root: Path) -> int:
             # Browser Origin rejected (403)
             st_orig, _, _ = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Origin": "https://evil.example"})
             check("HTTP CSRF blocks Origin header (403)", st_orig == 403)
+
+            # DNS rebinding: a foreign Host header is rejected even with a valid token
+            st_host, _, txt_host = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Host": f"rebind.example:{port}"})
+            check("HTTP rejects foreign Host header (403 invalid_host)", st_host == 403 and "invalid_host" in txt_host)
+
+            st_lh, _, _ = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Host": f"localhost:{port}"})
+            check("HTTP accepts Host localhost:<port>", st_lh == 200)
+
+            ws_engine.config["agent_allowed_hosts"] = ["proxy.example"]
+            st_px, _, _ = _http_call(port, "GET", "/api/v1/status", headers={**auth_hdr, "Host": "proxy.example"})
+            ws_engine.config["agent_allowed_hosts"] = []
+            check("HTTP accepts Host listed in agent_allowed_hosts", st_px == 200)
+
+            st_rxh, _, txt_rxh = _http_call(
+                port, "GET", "/api/v1/declarations?regex=true&query=" + urllib.parse.quote("(" * 300), headers=auth_hdr
+            )
+            check("HTTP declarations rejects over-long regex (400)", st_rxh == 400 and "regex_too_long" in txt_rxh)
 
             # Discovery, OpenAPI, Status, Cache-Control: no-store
             st_ag, hdr_ag, txt_ag = _http_call(port, "GET", "/.well-known/agent.json", headers=auth_hdr)

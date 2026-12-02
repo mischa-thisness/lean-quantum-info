@@ -120,6 +120,10 @@ jobs:
               st, _, _ = req("GET", "/api/v1/status", headers={"Origin": "https://example.invalid"})
               assert st == 403
 
+              # DNS-rebinding Host block
+              st, _, _ = req("GET", "/api/v1/status", headers={"Host": "rebind.example:18438"})
+              assert st == 403, st
+
               print("Live HTTP smoke test PASSED")
           finally:
               proc.terminate()

@@ -167,6 +167,7 @@ Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/c
 | `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` (stdio), `false` (`--http`) | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (`--read-only` forces it off, `--allow-writes` forces it on) |
 | `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | HTTP bearer secret. If empty, the token file is used; it is generated on the first `--http` start if missing |
 | `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `~/.config/lean-quantum-info/http-token` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
+| `agent_allowed_hosts` | `LQI_MCP_ALLOWED_HOSTS` (comma-separated) | `[]` | Extra `Host` header values to accept, e.g. a reverse proxy's name (`name` for any port, `name:port` for one). `127.0.0.1`, `localhost` and `[::1]` with the server's port are always accepted |
 | `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
 
 Security guarantees:
@@ -174,8 +175,9 @@ Security guarantees:
 - **Mandatory bearer token:** every HTTP request, loopback included, must carry `Authorization: Bearer <token>`, compared in constant time. Other local users, containers and localhost reverse proxies (SSH forwarding, `tailscale serve`, tunnels) all arrive from `127.0.0.1`, so the client address is not trusted.
 - **Writes off by default in HTTP mode:** writing a `.lean` file and then checking or building it executes arbitrary code (`#eval` runs during elaboration), so write access is opt-in.
 - **Upgrading:** a server started without a token now generates one; update client configs with the `Authorization` header (`--print-config` shows where), and add `--allow-writes` if you relied on HTTP writes.
-- **Browser CSRF & DNS-rebinding defense:** Any HTTP request carrying an `Origin:` header is rejected with `403 browser_origin_forbidden`; all responses send `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Browser CSRF & DNS-rebinding defense:** Any HTTP request carrying an `Origin:` header is rejected with `403 browser_origin_forbidden`, and a `Host` header that does not name this server is rejected with `403 invalid_host`; all responses send `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 - **Strict Repository Path Sandbox:** Write tools reject `..` traversal, absolute paths, symlink escapes, non-`.lean` files, `.git/`, `.lake/`, and protected build files (`lakefile.lean`, `lake-manifest.json`, `lean-toolchain`).
+- **Bounded regex search:** `regex: true` patterns are limited to 256 characters and run in a child process with a 5-second timeout.
 - **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens.
 
 Verify everything end-to-end (isolated temp workspace, zero mutations to real `.lean` files or user config):
