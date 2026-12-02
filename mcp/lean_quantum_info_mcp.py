@@ -477,6 +477,34 @@ def iter_stdin_messages() -> Any:
             yield "", f"Request is not valid UTF-8: {exc}"
 
 
+def decode_source(data: bytes) -> Tuple[str, str]:
+    """Decode a source file's bytes to ``(text with '\\n' newlines, original line ending)``.
+
+    The line ending is "\\r\\n" when the file uses CRLF, else "\\n". Edits work on the
+    normalised text and :func:`write_source` puts the original style back.
+    """
+    text = data.decode("utf-8", errors="replace")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    return text.replace("\r\n", "\n"), eol
+
+
+def normalize_newlines(text: str) -> str:
+    """Turn CRLF from a client into '\\n' so it matches the normalised file text."""
+    return text.replace("\r\n", "\n")
+
+
+def write_source(path: Path, text: str, eol: str = "\n") -> int:
+    """Write ``text`` (with '\\n' newlines) as UTF-8 using ``eol``, byte-exact on every OS.
+
+    ``Path.write_text`` translates '\\n' to os.linesep, which turned every edited file
+    into CRLF on Windows. Returns the number of bytes written.
+    """
+    data = (text.replace("\n", eol) if eol != "\n" else text).encode("utf-8")
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return len(data)
+
+
 def regex_match_isolated(
     pattern: str,
     flags: int,
@@ -1892,23 +1920,26 @@ class LQIEngine:
         verify_lean = bool(args.get("verify_with_lean", False))
 
         existed = target.exists()
-        old_content = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+        # Edit on '\n'-normalised text; write back with the file's own line ending
+        # (new files get '\n'), so an edit never turns an LF file into CRLF or back.
+        old_bytes = target.read_bytes() if existed else b""
+        old_content, eol = decode_source(old_bytes)
 
         if mode == "create":
             if existed:
                 return False, {"ok": False, "error": "file_already_exists", "path": rel_posix}
             if "content" not in args or args["content"] is None:
                 return False, {"ok": False, "error": "missing_content"}
-            new_content = str(args["content"])
+            new_content = normalize_newlines(str(args["content"]))
         elif mode == "overwrite":
             if "content" not in args or args["content"] is None:
                 return False, {"ok": False, "error": "missing_content"}
-            new_content = str(args["content"])
+            new_content = normalize_newlines(str(args["content"]))
         elif mode == "replace_text":
             if not existed:
                 return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
-            old_text = str(args.get("old_text", "") or "")
-            new_text = str(args.get("new_text", "") if args.get("new_text") is not None else "")
+            old_text = normalize_newlines(str(args.get("old_text", "") or ""))
+            new_text = normalize_newlines(str(args.get("new_text", "") if args.get("new_text") is not None else ""))
             if not old_text:
                 return False, {"ok": False, "error": "missing_old_text"}
             occ = old_content.count(old_text)
@@ -1927,7 +1958,7 @@ class LQIEngine:
             lines = old_content.splitlines(keepends=True)
             if s_line > len(lines) + 1:
                 return False, {"ok": False, "error": "start_line_out_of_bounds", "total_lines": len(lines)}
-            repl = str(args.get("content", "") if args.get("content") is not None else "")
+            repl = normalize_newlines(str(args.get("content", "") if args.get("content") is not None else ""))
             if repl and not repl.endswith("\n"):
                 repl += "\n"
             new_content = "".join(lines[: s_line - 1]) + repl + "".join(lines[e_line:])
@@ -1948,17 +1979,18 @@ class LQIEngine:
             diff_preview = diff_preview[:7960] + "\n... [diff truncated]\n"
 
         backup_rel: Optional[str] = None
+        bytes_written = 0
         if not dry_run:
             if existed and create_backup:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 bdir = self.repo_root / ".lqi-mcp-backups" / stamp
                 bfile = bdir / rel_posix
                 bfile.parent.mkdir(parents=True, exist_ok=True)
-                bfile.write_text(old_content, encoding="utf-8")
+                bfile.write_bytes(old_bytes)  # byte-exact copy of the original
                 backup_rel = bfile.relative_to(self.repo_root).as_posix()
 
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(new_content, encoding="utf-8")
+            bytes_written = write_source(target, new_content, eol)
             self.events.publish(
                 "module_written",
                 {
@@ -1966,7 +1998,7 @@ class LQIEngine:
                     "module": module_name_from_rel(rel_posix),
                     "mode": mode,
                     "created": not existed,
-                    "bytes": len(new_content.encode("utf-8")),
+                    "bytes": bytes_written,
                 },
             )
 
@@ -1977,7 +2009,8 @@ class LQIEngine:
             "mode": mode,
             "dry_run": dry_run,
             "created": not existed,
-            "bytes_written": len(new_content.encode("utf-8")) if not dry_run else 0,
+            "bytes_written": bytes_written,
+            "line_ending": "crlf" if eol == "\r\n" else "lf",
             "lines_before": len(old_content.splitlines()),
             "lines_after": len(new_content.splitlines()),
             "backup_path": backup_rel,
@@ -2034,7 +2067,7 @@ class LQIEngine:
         if not existed and not create_if_missing:
             return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
 
-        old_content = target.read_text(encoding="utf-8", errors="replace") if existed else ""
+        old_content, eol = decode_source(target.read_bytes() if existed else b"")
         if existed:
             parsed = parse_lean_file(target, self.repo_root)
             existing_names = {d["name"] for d in parsed["declarations"]} | {d["full_name"] for d in parsed["declarations"]}
@@ -2053,7 +2086,7 @@ class LQIEngine:
         stub_lines.append("  -- TODO: discharge sorry without weakening the statement")
         stub_lines.append("  sorry")
 
-        block = "\n".join(stub_lines)
+        block = normalize_newlines("\n".join(stub_lines))
         if namespace:
             block = f"namespace {namespace}\n\n{block}\n\nend {namespace}"
 
@@ -2082,7 +2115,7 @@ class LQIEngine:
 
         if not dry_run:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(new_content, encoding="utf-8")
+            write_source(target, new_content, eol)
             self.events.publish(
                 "theorem_stub_appended",
                 {"path": rel_posix, "module": module_name_from_rel(rel_posix), "kind": kind, "name": name},
@@ -3397,6 +3430,35 @@ def run_self_test(repo_root: Path) -> int:
         )
         check("lqi_write_module replace_text + backup", ok_ed and bool(res_ed.get("backup_path")) and "2 + 2 = 4" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
 
+        # Line endings: LF files stay LF (also on Windows), CRLF files stay CRLF,
+        # and an old_text sent with CRLF still matches.
+        scratch_bytes = (ws / "QuantumInfo" / "Scratch.lean").read_bytes()
+        check("lqi_write_module writes LF on every OS", b"\r\n" not in scratch_bytes and scratch_bytes.endswith(b"\n"))
+        crlf_file = ws / "QuantumInfo" / "Crlf.lean"
+        crlf_file.write_bytes(b"theorem c1 : 1 = 1 := rfl\r\n\r\ntheorem c2 : 2 = 2 := rfl\r\n")
+        ok_cl, res_cl = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Crlf.lean", "mode": "replace_text", "old_text": "rfl\r\n\r\ntheorem c2", "new_text": "rfl\n\ntheorem c2'"},
+        )
+        crlf_after = crlf_file.read_bytes()
+        check(
+            "lqi_write_module keeps CRLF files CRLF and matches CRLF old_text",
+            ok_cl and res_cl.get("line_ending") == "crlf"
+            and crlf_after == b"theorem c1 : 1 = 1 := rfl\r\n\r\ntheorem c2' : 2 = 2 := rfl\r\n",
+            repr(crlf_after),
+        )
+        backup_bytes = (ws / str(res_cl.get("backup_path") or "missing")).read_bytes() if res_cl.get("backup_path") else b""
+        check("lqi_write_module backup is a byte-exact copy", backup_bytes == b"theorem c1 : 1 = 1 := rfl\r\n\r\ntheorem c2 : 2 = 2 := rfl\r\n")
+        ok_cs, _ = ws_engine.execute_tool(
+            "lqi_append_theorem_stub",
+            {"path": "QuantumInfo/Crlf.lean", "name": "crlf_stub", "binders": "(n : Nat)", "statement": "0 ≤ n"},
+        )
+        crlf_stub = crlf_file.read_bytes()
+        check(
+            "lqi_append_theorem_stub keeps CRLF line endings",
+            ok_cs and b"crlf_stub" in crlf_stub and crlf_stub.count(b"\n") == crlf_stub.count(b"\r\n"),
+        )
+
         # Theorem stub: rejects vacuous True, accepts genuine typed Prop
         ok_vac, res_vac = ws_engine.execute_tool(
             "lqi_append_theorem_stub",
@@ -3458,7 +3520,7 @@ def run_self_test(repo_root: Path) -> int:
         )
         check(
             "stdio write of ρ/ℝ/⊗/𝐃 lands as exact UTF-8 bytes",
-            uni_file.exists() and uni_file.read_bytes().replace(b"\r\n", b"\n") == uni_src.encode("utf-8"),
+            uni_file.exists() and uni_file.read_bytes() == uni_src.encode("utf-8"),
             (stdio_proc.stderr.decode("utf-8", errors="replace")[-400:] if stdio_proc else ""),
         )
         utf8_out = run_text_command(
