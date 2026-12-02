@@ -171,5 +171,16 @@ jobs:
               for lk in leaks:
                   print(" ", lk)
               sys.exit(1)
+
+          # `#print axioms` guards must never accept sorryAx: an expected-output
+          # docstring that lists it lets any new sorry in the cone pass silently.
+          weak_guards = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and "sorryAx" in p.read_text(encoding="utf-8", errors="replace")
+          ]
+          if weak_guards:
+              print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
+              sys.exit(1)
           print("Integrity & hygiene checks PASSED")
           PY
