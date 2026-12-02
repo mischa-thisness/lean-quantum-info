@@ -135,9 +135,7 @@ lemma Gamma_inv_map_eq_conj (σ : MState d) :
 Gamma_inv_map is completely positive.
 -/
 lemma Gamma_inv_map_CP (σ : MState d) : (Gamma_inv_map σ).IsCompletelyPositive := by
-  convert MatrixMap.conj_isCompletelyPositive _;
-  · infer_instance;
-  · infer_instance
+  exact MatrixMap.conj_isCompletelyPositive (σ.M.cfc (fun x => x ^ (-1 / 2 : ℝ))).mat
 
 /-
 T_map is the composition of Gamma_inv_map, Phi, and Gamma_map.
@@ -228,7 +226,7 @@ lemma Gamma_inv_self (σ : MState d) (hσ : σ.m.PosDef) :
         intro f g h hf hg hh
         have h_gamma_inv_sigma : (σ.M.cfc f).mat * (σ.M.cfc g).mat = (σ.M.cfc (fun x => f x * g x)).mat := by
           symm
-          convert HermitianMat.mat_cfc_mul σ.M f g using 1;
+          convert HermitianMat.mat_cfc_mul σ.M f g using 1 <;> rfl
         rw [ h_gamma_inv_sigma, ← HermitianMat.mat_cfc_mul ];
         congr! 2
       have h : ∀ x ∈ spectrum ℝ σ.M.mat, x ≠ 0 := by
@@ -260,9 +258,8 @@ lemma Gamma_inv_self (σ : MState d) (hσ : σ.m.PosDef) :
       rw [ ← Real.rpow_natCast, ← Real.rpow_mul hx.le ] ; norm_num [ hx.ne' ];
       rw [ Real.rpow_neg_one, inv_mul_cancel₀ hx.ne' ];
     exact Eq.symm (HermitianMat.cfc_congr_of_posDef hσ h_eq);
-  convert h_gamma_inv_sigma_simplified using 1;
-  ext i j
-  simp
+  simpa only [Gamma_inv, HermitianMat.cfc_const, one_smul, HermitianMat.mat_one] using
+    h_gamma_inv_sigma_simplified
 
 /-
 The matrix of the output state is the map applied to the input matrix.
@@ -340,10 +337,9 @@ theorem HermitianMat.le_smul_one_imp_eigenvalues_le (A : HermitianMat d ℂ) (M 
           convert this using 1;
           refine Finset.sum_congr rfl fun _ _ => ?_
           sorry
-        convert h_inner_le_M ⟨ _, _ ⟩ _ v;
-        all_goals norm_num [ HermitianMat.le_iff ] at *;
-        · convert h.1;
-        · exact h;
+        have hX : 0 ≤ M • (1 : HermitianMat d ℂ) - A := sub_nonneg.mpr h
+        simpa only [HermitianMat.mat_sub, HermitianMat.mat_smul, HermitianMat.mat_one] using
+          h_inner_le_M (M • (1 : HermitianMat d ℂ) - A) hX v
       simp_all [ Matrix.sub_mulVec]
     simp_all [ EuclideanSpace.norm_eq ];
     convert h_inner using 1;
@@ -357,7 +353,8 @@ theorem HermitianMat.le_smul_one_imp_eigenvalues_le (A : HermitianMat d ℂ) (M 
   have := h_eigenvalue_le_M_step ( A.H.eigenvectorBasis i ) this;
   rw [ show A.mat.mulVec _ = ( Matrix.IsHermitian.eigenvalues A.H i : ℂ ) • ( Matrix.IsHermitian.eigenvectorBasis A.H i ) from ?_ ] at this;
   · simp_all
-  · convert A.H.mulVec_eigenvectorBasis i using 1
+  · convert A.H.mulVec_eigenvectorBasis i using 1 <;>
+      first | rfl | exact (RCLike.real_smul_eq_coe_smul (K := ℂ) _ _).symm | simp [Complex.coe_smul]
 
 set_option maxHeartbeats 400000 in
 open MatrixOrder in

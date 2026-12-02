@@ -416,11 +416,18 @@ accidental-commit note above). This breakage was introduced by the fork's own
 toolchain bumps (upstream was on `v4.28.0`); it is not inherited upstream debt,
 but it does not block PhysProof.
 
-These files, and every module that imports one of them, are now imported only
-from `QuantumInfo/Experimental.lean`, which the root `QuantumInfo` module does
-not import. Plain `lake build` is therefore green, and `lake build
-QuantumInfo.PhysProof` builds exactly the PhysProof closure. Move a module back
-into `QuantumInfo.lean` once it compiles again.
+All five files now compile on `v4.32.2`: the fixes were back-ported from the
+`origin/physproof-lean-4.36` branch where they applied, and the remaining
+`convert` instance-goal failures were closed with the patterns above. The same
+was done for the modules that had been hidden behind them (`Entropy/DPI`,
+`Pinching`, `Entanglement`, `ResourceTheory/FreeState`,
+`ResourceTheory/HypothesisTesting`); no `sorry` was added.
+
+`ResourceTheory/SteinsLemma.lean` still fails (about 20 errors) and is imported
+only from `QuantumInfo/Experimental.lean`, which the root `QuantumInfo` module
+does not import. Plain `lake build` is therefore green, and `lake build
+QuantumInfo.PhysProof` builds exactly the PhysProof closure. Move SteinsLemma
+back into `QuantumInfo.lean` once it compiles again.
 
 ## After SSA is green
 

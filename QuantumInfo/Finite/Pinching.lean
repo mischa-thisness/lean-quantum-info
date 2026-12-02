@@ -48,10 +48,14 @@ instance finite_spectrum_inst (ρ : MState d) : Fintype (spectrum ℝ ρ.m) :=
 
 theorem pinching_kraus_orthogonal (ρ : MState d) {i j : spectrum ℝ ρ.m} (h : i ≠ j) :
     (pinching_kraus ρ i).mat * (pinching_kraus ρ j).mat = 0 := by
-  convert (HermitianMat.mat_cfc_mul ρ.M _ _).symm
-  convert congr($((ρ.M.cfc_const 0).symm).mat)
-  · simp
-  · grind [Pi.mul_apply]
+  rw [pinching_kraus, pinching_kraus, ← HermitianMat.mat_cfc_mul]
+  have hfun : (fun y : ℝ => if y = i.val then 1 else 0) *
+      (fun y : ℝ => if y = j.val then 1 else 0) = fun _ => (0 : ℝ) := by
+    funext y
+    simp only [Pi.mul_apply]
+    split_ifs <;> simp_all [Subtype.ext_iff]
+  rw [hfun, HermitianMat.cfc_const]
+  simp
 
 /-- The Kraus operators of the pinching channelare projectors: they square to themselves. -/
 @[simp]
@@ -218,6 +222,7 @@ theorem pinching_bound (ρ σ : MState d) : ρ.M ≤ (↑(Fintype.card (spectrum
     congr! with x _ y _
     rw [← Matrix.mul_assoc]
     exact h_mul x y
+  · exact (Set.fintypeCard_eq_ncard (spectrum ℝ σ.m)).symm
   · have hc (c d : ℂ) : d = starRingEnd ℂ d  → c = d → c = d.re := by
       rintro h rfl; simp [Complex.ext_iff] at h ⊢; linarith
     apply hc <;> clear hc
@@ -267,7 +272,7 @@ theorem inner_cfc_pinching (ρ σ : MState d) (f : ℝ → ℝ) :
   rw [← Finset.mul_sum]
   convert (mul_one _).symm
   convert congr($(pinching_sum σ).mat)
-  simp
+  all_goals first | rfl | simp
 
 theorem inner_cfc_pinching_right (ρ σ : MState d) (f : ℝ → ℝ) :
     ⟪(pinching_map σ ρ).M, σ.M.cfc f⟫ = ⟪ρ.M, σ.M.cfc f⟫ := by
@@ -315,7 +320,7 @@ theorem pinching_map_ker_le (ρ σ : MState d) : (pinching_map σ ρ).M.ker ≤ 
   replace hv_sum := congr(WithLp.toLp 2 $(hv_sum))
   simp only [WithLp.toLp_sum, WithLp.toLp_ofLp] at hv_sum
   rw [← hv_sum]
-  exact Submodule.sum_mem _ fun k _ ↦ by simpa [HermitianMat.ker_conj ρ.nonneg] using hv k
+  exact Submodule.sum_mem _ fun k _ ↦ by simpa [HermitianMat.ker_conj ρ.nonneg, Matrix.toLpLin_apply] using hv k
 
 noncomputable section AristotleLemmas
 

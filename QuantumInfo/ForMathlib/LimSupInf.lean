@@ -89,7 +89,7 @@ lemma exists_liminf_zero_of_forall_liminf_le (y : ℝ≥0) (f : ℝ≥0 → ℕ 
     apply exists_strictMono_seq_le y f; intro x hx_pos; (
     refine' le_of_forall_gt_imp_ge_of_dense fun z hz => _;
     refine' csSup_le _ _ <;> norm_num;
-    · exact ⟨ 0, ⟨ 0, fun _ _ => zero_le _ ⟩ ⟩;
+    · exact ⟨ 0, ⟨ 0, fun _ _ => zero_le ⟩ ⟩;
     · intro b n hn; specialize hc x hx_pos z hz; have := hc.eventually_gt_atTop n
       simp_all only [gt_iff_lt, Filter.eventually_atTop, ge_iff_le]
       obtain ⟨w, h⟩ := this
@@ -131,26 +131,24 @@ lemma exists_liminf_zero_of_forall_liminf_le (y : ℝ≥0) (f : ℝ≥0 → ℕ 
       exact hn_mono a;
   have hg_liminf : Filter.liminf (fun n => f (g n) n) Filter.atTop ≤ y := by
     refine' csSup_le _ _ <;> norm_num;
-    · exact ⟨ 0, ⟨ 0, fun _ _ => zero_le _ ⟩ ⟩;
+    · exact ⟨ 0, ⟨ 0, fun _ _ => zero_le ⟩ ⟩;
     · intro b x hx; contrapose! hx
       simp_all only [gt_iff_lt, ne_eq, add_eq_zero, Nat.cast_eq_zero, one_ne_zero, and_false, not_false_eq_true,
         ENNReal.coe_inv, ENNReal.coe_add, ENNReal.coe_natCast, ENNReal.coe_one, ge_iff_le, inv_pos, add_pos_iff,
         Nat.cast_pos, Nat.findGreatest_pos, zero_lt_one, or_true, implies_true, g]
       -- Choose $k$ such that $y + 1/(k+1) < b$.
       obtain ⟨k, hk⟩ : ∃ k : ℕ, y + ((k : ℝ≥0) + 1)⁻¹ < b := by
-        rcases ENNReal.lt_iff_exists_nnreal_btwn.mp hx with ⟨z, hz⟩
-        simp_all only [ENNReal.coe_lt_coe, ne_eq, add_eq_zero, Nat.cast_eq_zero, one_ne_zero, and_false,
-          not_false_eq_true, ENNReal.coe_inv, ENNReal.coe_add, ENNReal.coe_natCast, ENNReal.coe_one]
-        obtain ⟨left, right⟩ := hz
-        obtain ⟨k, hk⟩ := exists_nat_one_div_lt ( show 0 < ( z : ℝ ) - y from sub_pos.mpr <| mod_cast left )
-        use k
-        norm_num at *;
-        refine' lt_of_le_of_lt _ right;
-        convert add_le_add_left ( ENNReal.ofReal_le_ofReal hk.le ) ( y : ℝ≥0∞ ) using 1 ; norm_num [ ENNReal.ofReal ];
-        · norm_num [ Real.toNNReal_inv ];
-          rw [add_comm]
-        · rw [ENNReal.ofReal_sub _ (by positivity)]
-          simp [tsub_add_cancel_of_le, left.le]
+        rcases ENNReal.lt_iff_exists_nnreal_btwn.mp hx with ⟨z, hyz, hzb⟩
+        rw [ENNReal.coe_lt_coe] at hyz
+        obtain ⟨k, hk⟩ := exists_nat_one_div_lt (show (0 : ℝ) < (z : ℝ) - y from sub_pos.mpr (mod_cast hyz))
+        refine ⟨k, lt_of_le_of_lt ?_ hzb⟩
+        have h₁ : ((k : ℝ≥0) + 1)⁻¹ ≤ z - y := by
+          rw [← NNReal.coe_le_coe, NNReal.coe_sub hyz.le]
+          simpa [one_div] using hk.le
+        have h₂ : y + ((k : ℝ≥0) + 1)⁻¹ ≤ z :=
+          calc y + ((k : ℝ≥0) + 1)⁻¹ ≤ y + (z - y) := add_le_add (le_refl y) h₁
+            _ = z := add_tsub_cancel_of_le hyz.le
+        exact_mod_cast h₂
       refine' ⟨ n ( Max.max x k ), _, _ ⟩
       · simp_all only [ne_eq, add_eq_zero, Nat.cast_eq_zero, one_ne_zero, and_false, not_false_eq_true, ENNReal.coe_inv,
           ENNReal.coe_add, ENNReal.coe_natCast, ENNReal.coe_one]

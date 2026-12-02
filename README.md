@@ -142,7 +142,7 @@ This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/
   - `QuantumInfo.Finite.Entropy.VonNeumann`
   - `QuantumInfo.Finite.Entropy.SSA`
 - **Default build:** plain `lake build` builds the root `QuantumInfo` module, which imports the PhysProof aggregator and every module that compiles on `v4.32.2`.
-- **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke five files (`Finite/Entropy/Relative.lean`, `ForMathlib/LimSupInf.lean`, `Finite/POVM.lean`, `Finite/Qubit/Basic.lean`, `Finite/Ensemble.lean`; see [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md)). They and the modules that import them are collected in [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until they are repaired.
+- **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke several files (see [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md)). Relative entropy, DPI, LimSupInf, POVM, Qubit, Ensemble, Pinching, Entanglement, FreeState and HypothesisTesting have been repaired and are back in the default build. `Finite/ResourceTheory/SteinsLemma.lean` still fails and is imported only from [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until it is repaired.
 
 ---
 
