@@ -56,12 +56,14 @@ Any AI coding or theorem-proving agent (Antigravity, Claude Code, Claude Desktop
 }
 ```
 
+Use the absolute path of your Python interpreter or `python3` on macOS/Linux; on Windows use `python` or `py` with `"args": ["-3", ...]` (`python3` usually does not exist there). `--print-config stdio` fills in the interpreter that runs it.
+
 **Option B — Streamable HTTP MCP + REST + SSE (`http://127.0.0.1:18438/mcp`):**
 Start the loopback HTTP daemon:
 ```bash
 python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 ```
-Every HTTP request needs a bearer token: the server reads `LQI_MCP_TOKEN`, or generates one on first start and saves it to `~/.config/lean-quantum-info/http-token`. Write/build tools are off in HTTP mode unless you pass `--allow-writes`. Connect your MCP client (replace `<token>` with the token):
+Every HTTP request needs a bearer token: the server reads `LQI_MCP_TOKEN`, or generates one on first start and saves it as `http-token` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS). Write/build tools are off in HTTP mode unless you pass `--allow-writes`. Connect your MCP client (replace `<token>` with the token):
 ```json
 {
   "mcpServers": {
@@ -205,7 +207,7 @@ lean-quantum-info/
 ├── StatMech/                     # Hamiltonian, IdealGas, ThermoQuantities
 ├── mcp/
 │   ├── lean_quantum_info_mcp.py  # Zero-dependency Python 3.9+ stdlib MCP + HTTP + REST + OpenAPI + SSE server
-│   ├── config.example.json       # Optional ~/.config/lean-quantum-info/config.json schema
+│   ├── config.example.json       # Optional runtime config.json schema
 │   └── README.md                 # MCP client setup, tool/resource/prompt schemas & guardrails
 ├── skills/
 │   └── lean-quantum-info/SKILL.md # Portable cross-agent skill definition
@@ -226,7 +228,7 @@ lean-quantum-info/
 
 ## Configuration & Security Model
 
-- **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.9+ standard library. Optional configuration lives strictly outside the repo in `~/.config/lean-quantum-info/config.json` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
+- **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.9+ standard library. Optional configuration lives strictly outside the repo in `config.json` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS) or `LQI_CONFIG_PATH` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
 - **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, requires constant-time Bearer token auth on every request including loopback (`LQI_MCP_TOKEN` or the generated token file), keeps write tools off over HTTP unless `--allow-writes` is given (write + check runs arbitrary code), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
 - See [SECURITY.md](SECURITY.md) for full details.
 
@@ -309,7 +311,7 @@ This repository reflects three clearly separated layers of provenance:
 - [DOC.md](DOC.md) — Comprehensive mathematical and Lean 4 definition reference.
 - [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) — Lean `v4.30` → `v4.31` → `v4.32.2` migration notes and fix patterns.
 - [TODO.md](TODO.md) — Theorem checklist mapped against Mark Wilde's *Quantum Information Theory*.
-- [mcp/config.example.json](mcp/config.example.json) — Optional `~/.config/lean-quantum-info/config.json` template.
+- [mcp/config.example.json](mcp/config.example.json) — Optional runtime `config.json` template.
 - [SECURITY.md](SECURITY.md) — Security and epistemic soundness policy.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and verification checklist.
 - [LICENSE](LICENSE) — MIT License.

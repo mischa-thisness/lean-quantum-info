@@ -19,7 +19,7 @@ Start the local loopback daemon:
 python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 ```
 
-HTTP mode always requires a bearer token, also for clients on `127.0.0.1`. If neither `LQI_MCP_TOKEN` nor a token file is configured, the server generates a random token on first start, saves it to `~/.config/lean-quantum-info/http-token` (owner-only) and reuses it on later starts. Write and build tools are **off by default** in HTTP mode: pass `--allow-writes` (or set `LQI_ALLOW_WRITES=1`) only if every client that can reach the port is trusted, because writing a `.lean` file and then checking or building it runs arbitrary code as your user.
+HTTP mode always requires a bearer token, also for clients on `127.0.0.1`. If neither `LQI_MCP_TOKEN` nor a token file is configured, the server generates a random token on first start, saves it as `http-token` (owner-only) in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS) and reuses it on later starts. Write and build tools are **off by default** in HTTP mode: pass `--allow-writes` (or set `LQI_ALLOW_WRITES=1`) only if every client that can reach the port is trusted, because writing a `.lean` file and then checking or building it runs arbitrary code as your user.
 
 Connect from **Antigravity, Cursor, Claude Code, Codex, Windsurf, or OpenAI Agents SDK** (replace `<token>` with the token file's contents):
 ```json
@@ -70,6 +70,8 @@ Works out-of-the-box with zero background daemon and zero pip dependencies:
   }
 }
 ```
+
+Use the absolute path of your Python interpreter or `python3` on macOS/Linux; on Windows use `python` or `py` with `"args": ["-3", ...]` (`python3` usually does not exist there). `--print-config stdio` fills in the interpreter that runs it.
 
 **CLI Config Generator:**
 ```bash
@@ -140,7 +142,7 @@ When running `--http --port 18438` (every request needs `Authorization: Bearer <
 | `POST` | `/api/v1/tool/<tool_name>` | Invoke any MCP tool directly over REST |
 
 ```bash
-# Read the token the server generated (or use your own LQI_MCP_TOKEN)
+# Read the token the server generated (or use your own LQI_MCP_TOKEN); on Windows it is in %APPDATA%\lean-quantum-info\http-token
 AUTH="Authorization: Bearer $(cat ~/.config/lean-quantum-info/http-token)"
 
 # Inspect overview & toolchain status
@@ -165,7 +167,7 @@ curl -N -H "$AUTH" http://127.0.0.1:18438/api/v1/events
 
 ## Configuration, Guardrails & Self-Test
 
-Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/config.json` (see [config.example.json](config.example.json)), with environment variable overrides:
+Optional runtime config lives outside the repo in `config.json` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS). If `~/.config/lean-quantum-info/` already exists and the per-OS directory does not, the old location keeps being used. `LQI_CONFIG_PATH` overrides the file path. See [config.example.json](config.example.json); environment variables override individual settings:
 
 | Setting | Env Override | Default | Purpose |
 |---|---|---|---|
@@ -173,7 +175,7 @@ Optional runtime config lives outside the repo at `~/.config/lean-quantum-info/c
 | `agent_mcp_enabled` | `LQI_MCP_ENABLED` | `true` | Master kill switch (`false` returns `503` on HTTP / error on stdio) |
 | `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` (stdio), `false` (`--http`) | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (`--read-only` forces it off, `--allow-writes` forces it on) |
 | `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | HTTP bearer secret. If empty, the token file is used; it is generated on the first `--http` start if missing |
-| `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `~/.config/lean-quantum-info/http-token` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
+| `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `http-token` next to `config.json` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
 | `agent_allowed_hosts` | `LQI_MCP_ALLOWED_HOSTS` (comma-separated) | `[]` | Extra `Host` header values to accept, e.g. a reverse proxy's name (`name` for any port, `name:port` for one). `127.0.0.1`, `localhost` and `[::1]` with the server's port are always accepted |
 | `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
 

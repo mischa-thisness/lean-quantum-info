@@ -158,11 +158,51 @@ def default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+APP_DIR_NAME = "lean-quantum-info"
+
+
+def platform_config_dir(
+    platform: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    home: Optional[Path] = None,
+) -> Path:
+    """Per-OS directory for config.json and the HTTP token file.
+
+    Windows: %APPDATA%\\lean-quantum-info; macOS: ~/Library/Application Support/lean-quantum-info;
+    elsewhere: $XDG_CONFIG_HOME/lean-quantum-info or ~/.config/lean-quantum-info.
+    Upgrade path: if the old location ~/.config/lean-quantum-info exists and the new one
+    does not, the old one keeps being used, so existing configs and tokens still apply.
+    """
+    platform = platform if platform is not None else sys.platform
+    env = env if env is not None else dict(os.environ)
+    home = home if home is not None else Path.home()
+    legacy = home / ".config" / APP_DIR_NAME
+    if platform.startswith("win"):
+        appdata = env.get("APPDATA", "").strip()
+        preferred = Path(appdata) / APP_DIR_NAME if appdata else legacy
+    elif platform == "darwin":
+        preferred = home / "Library" / "Application Support" / APP_DIR_NAME
+    else:
+        xdg = env.get("XDG_CONFIG_HOME", "").strip()
+        preferred = Path(xdg) / APP_DIR_NAME if xdg and Path(xdg).is_absolute() else legacy
+    if preferred != legacy and legacy.is_dir() and not preferred.exists():
+        return legacy
+    return preferred
+
+
 def default_config_path() -> Path:
     env_cfg = os.environ.get("LQI_CONFIG_PATH", "").strip()
     if env_cfg:
         return Path(env_cfg).expanduser()
-    return Path.home() / ".config" / "lean-quantum-info" / "config.json"
+    return platform_config_dir() / "config.json"
+
+
+def display_path(path: Path) -> str:
+    """Show ``path`` with the home directory abbreviated to '~' (keeps user names out of output)."""
+    try:
+        return "~/" + path.resolve().relative_to(Path.home().resolve()).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return str(path)
 
 
 TOKEN_FILE_NAME = "http-token"
@@ -172,7 +212,7 @@ def default_token_path(config_path: Optional[Path] = None) -> Path:
     """Where the HTTP bearer token lives when it is not given inline.
 
     LQI_MCP_TOKEN_FILE wins; otherwise the token sits next to the runtime config
-    (``~/.config/lean-quantum-info/http-token`` by default).
+    (``http-token`` in :func:`platform_config_dir` by default).
     """
     env_file = os.environ.get("LQI_MCP_TOKEN_FILE", "").strip()
     if env_file:
@@ -3187,12 +3227,33 @@ def serve_http(engine: LQIEngine, host: str, port: int) -> int:
 # Client Configuration Snippets
 # ---------------------------------------------------------------------------
 
+def stdio_launch_command(
+    script_path: str,
+    executable: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> Tuple[str, List[str]]:
+    """``(command, args)`` that starts this server over stdio on the current machine.
+
+    Uses the absolute path of the running interpreter: ``python3`` usually does not
+    exist on Windows (or opens the Microsoft Store stub). Falls back to the ``py -3``
+    launcher on Windows and ``python3`` elsewhere when the path is unknown.
+    """
+    exe = sys.executable if executable is None else executable
+    platform = platform if platform is not None else sys.platform
+    if exe:
+        return exe, [script_path]
+    if platform.startswith("win"):
+        return "py", ["-3", script_path]
+    return "python3", [script_path]
+
+
 def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     script_path = str(Path(__file__).resolve())
     url = f"http://{host}:{port}/mcp"
     # The HTTP server requires a bearer token. The token itself is never printed here:
     # replace the placeholder with the contents of the token file (or LQI_MCP_TOKEN).
-    auth_placeholder = "Bearer <contents of ~/.config/lean-quantum-info/http-token or LQI_MCP_TOKEN>"
+    token_hint = display_path(default_token_path())
+    auth_placeholder = f"Bearer <contents of {token_hint} or LQI_MCP_TOKEN>"
     c = client.lower()
     if c == "vscode":
         out: Dict[str, Any] = {
@@ -3200,7 +3261,7 @@ def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAU
                 {
                     "type": "promptString",
                     "id": "lqi-mcp-token",
-                    "description": "lean-quantum-info HTTP bearer token (see ~/.config/lean-quantum-info/http-token)",
+                    "description": f"lean-quantum-info HTTP bearer token (see {token_hint})",
                     "password": True,
                 }
             ],
@@ -3213,11 +3274,12 @@ def print_client_config(client: str, host: str = DEFAULT_HOST, port: int = DEFAU
             },
         }
     elif c in ("stdio", "claude"):
+        command, cmd_args = stdio_launch_command(script_path)
         out = {
             "mcpServers": {
                 "lean-quantum-info": {
-                    "command": "python3",
-                    "args": [script_path],
+                    "command": command,
+                    "args": cmd_args,
                 }
             }
         }
@@ -3746,6 +3808,59 @@ def run_self_test(repo_root: Path) -> int:
                 and validate_proxy_url("ftp://127.0.0.1") is not None,
             )
 
+            # Client configs: launch with the running interpreter, never a bare python3 on Windows
+            check(
+                "stdio launch command uses the running interpreter (py -3 / python3 fallback)",
+                stdio_launch_command("s.py", executable="/opt/py/bin/python", platform="linux") == ("/opt/py/bin/python", ["s.py"])
+                and stdio_launch_command("s.py", executable="", platform="win32") == ("py", ["-3", "s.py"])
+                and stdio_launch_command("s.py", executable="", platform="darwin") == ("python3", ["s.py"]),
+            )
+            pc_stdio = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--print-config", "claude"],
+                capture_output=True, timeout=60, env=cli_env,
+            )
+            pc_http = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--print-config", "cursor"],
+                capture_output=True, timeout=60, env=cli_env,
+            )
+            try:
+                pc_stdio_srv = json.loads(pc_stdio.stdout.decode("utf-8"))["mcpServers"]["lean-quantum-info"]
+                pc_http_srv = json.loads(pc_http.stdout.decode("utf-8"))["mcpServers"]["lean-quantum-info"]
+            except Exception:
+                pc_stdio_srv, pc_http_srv = {}, {}
+            check(
+                "--print-config claude launches sys.executable, not python3",
+                pc_stdio_srv.get("command") == sys.executable
+                and Path(pc_stdio_srv.get("args", [""])[-1]).resolve() == Path(__file__).resolve(),
+                str(pc_stdio_srv),
+            )
+            check(
+                "--print-config cursor carries an Authorization header placeholder",
+                str(pc_http_srv.get("headers", {}).get("Authorization", "")).startswith("Bearer <"),
+                str(pc_http_srv),
+            )
+
+            # Per-OS config directory, with the old ~/.config location kept when it already exists
+            fake_home = auth_dir / "home"
+            fake_appdata = auth_dir / "appdata"
+            win_dir = platform_config_dir("win32", {"APPDATA": str(fake_appdata)}, fake_home)
+            mac_dir = platform_config_dir("darwin", {}, fake_home)
+            lin_dir = platform_config_dir("linux", {}, fake_home)
+            xdg_dir = platform_config_dir("linux", {"XDG_CONFIG_HOME": str(auth_dir / "xdg")}, fake_home)
+            (fake_home / ".config" / APP_DIR_NAME).mkdir(parents=True)
+            win_legacy = platform_config_dir("win32", {"APPDATA": str(fake_appdata)}, fake_home)
+            (fake_appdata / APP_DIR_NAME).mkdir(parents=True)
+            win_both = platform_config_dir("win32", {"APPDATA": str(fake_appdata)}, fake_home)
+            check(
+                "config dir per OS (APPDATA / Application Support / XDG) with legacy fallback",
+                win_dir == fake_appdata / APP_DIR_NAME
+                and mac_dir == fake_home / "Library" / "Application Support" / APP_DIR_NAME
+                and lin_dir == fake_home / ".config" / APP_DIR_NAME
+                and xdg_dir == auth_dir / "xdg" / APP_DIR_NAME
+                and win_legacy == fake_home / ".config" / APP_DIR_NAME
+                and win_both == fake_appdata / APP_DIR_NAME,
+            )
+
             # A server whose engine somehow has no token must fail closed, even for loopback clients.
             no_tok_cfg = dict(http_cfg)
             no_tok_cfg["agent_remote_token"] = ""
@@ -3787,7 +3902,8 @@ def main() -> None:
     parser.add_argument(
         "--token-file",
         default=None,
-        help="File holding the HTTP bearer token (default ~/.config/lean-quantum-info/http-token; created owner-only if missing). Or set LQI_MCP_TOKEN.",
+        help="File holding the HTTP bearer token (default: http-token next to config.json, e.g. ~/.config/lean-quantum-info/http-token "
+        "or %%APPDATA%%\\lean-quantum-info\\http-token; created owner-only if missing). Or set LQI_MCP_TOKEN.",
     )
     parser.add_argument(
         "--allow-remote-bind",

@@ -45,4 +45,4 @@ python3 mcp/lean_quantum_info_mcp.py --self-test
 ### 4. Privacy & Hygiene
 - Never commit personal hostnames, private LAN/Tailscale IPs, device serials, email addresses, API tokens, or hardcoded user home directory paths.
 - Line endings are LF everywhere (`.gitattributes` sets `* text=auto eol=lf`). A Windows clone made before that file existed may still have CRLF working files; git normalises them on commit, so this is harmless. To refresh them to LF, commit or stash your work first and then run `git rm --cached -r -q . && git reset --hard`.
-- Keep optional local runtime configuration outside the repo in `~/.config/lean-quantum-info/config.json`.
+- Keep optional local runtime configuration outside the repo in `config.json` in the per-OS config directory (see [mcp/README.md](mcp/README.md#configuration-guardrails--self-test)).

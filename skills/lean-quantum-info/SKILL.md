@@ -11,7 +11,7 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
 
 1. **MCP First (Fastest & Richest):**
    - **Stdio (zero daemon, zero pip deps):** `python3 mcp/lean_quantum_info_mcp.py`
-   - **Streamable HTTP:** Start `python3 mcp/lean_quantum_info_mcp.py --http --port 18438` and connect to `http://127.0.0.1:18438/mcp` with `Authorization: Bearer <token>` (token from `LQI_MCP_TOKEN` or `~/.config/lean-quantum-info/http-token`). Write/build tools are off over HTTP unless the server was started with `--allow-writes`.
+   - **Streamable HTTP:** Start `python3 mcp/lean_quantum_info_mcp.py --http --port 18438` and connect to `http://127.0.0.1:18438/mcp` with `Authorization: Bearer <token>` (token from `LQI_MCP_TOKEN` or the `http-token` file in the per-OS config directory, e.g. `~/.config/lean-quantum-info/` or `%APPDATA%\lean-quantum-info\`). Write/build tools are off over HTTP unless the server was started with `--allow-writes`.
    - Start unfamiliar sessions with `lqi_overview` (or resource `lqi://overview`) to verify toolchain, library totals, and local Lake readiness.
 2. **Local REST API / OpenAPI / SSE (Non-MCP Agents):**
    - Every request needs the same bearer token. Discover capabilities at `GET http://127.0.0.1:18438/.well-known/agent.json` and schema at `GET http://127.0.0.1:18438/openapi.json`.
