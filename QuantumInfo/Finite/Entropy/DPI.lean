@@ -422,7 +422,6 @@ axiom sandwichedRenyiEntropy_DPI_ax : type_of% @sandwichedRenyiEntropy_DPI
 /--
 info: 'sandwichedRenyiEntropy_DPI_ax' depends on axioms: [propext,
  sandwichedRenyiEntropy_DPI_ax,
- sorryAx,
  Classical.choice,
  Quot.sound]
 -/
