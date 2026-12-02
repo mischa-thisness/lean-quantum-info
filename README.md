@@ -169,7 +169,7 @@ lake build \
 
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)
 
-Requires Python 3.9+ (does not require Lean installed for read/search/audit/graph/write tools):
+Requires Python 3.9+ (does not require Lean installed for read/search/audit/graph/write tools). The commands below use `python3` (macOS/Linux); on Windows run them with `python` or `py -3`. CI runs the self-test, `--print-config` and HTTP smoke test on Linux, Windows and macOS.
 
 ```bash
 # Run isolated end-to-end verification (zero mutations to repo files)

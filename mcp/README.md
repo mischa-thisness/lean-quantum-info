@@ -192,7 +192,7 @@ Security guarantees:
 - **UTF-8 everywhere:** stdin, stdout and Lean/Lake/elan output are always handled as UTF-8, whatever the OS code page (on Windows Python otherwise uses cp1252 for pipes). A stdio line that is not valid UTF-8 gets a JSON-RPC parse error instead of stopping the server; undecodable bytes in Lean output are shown as U+FFFD. `PYTHONUTF8=1` is no longer needed.
 - **Line endings preserved:** write tools edit on `\n`-normalised text and write the file back byte-exact with its own line ending (new files get LF), on every OS; `old_text` sent with CRLF still matches. Backups are byte-exact copies.
 
-Verify everything end-to-end (isolated temp workspace, zero mutations to real `.lean` files or user config):
+Verify everything end-to-end (isolated temp workspace, zero mutations to real `.lean` files or user config; on Windows use `python` or `py -3`):
 ```bash
 python3 mcp/lean_quantum_info_mcp.py --self-test
 ```

@@ -35,7 +35,7 @@ lake build \
 ### 3. MCP & Python Tooling Contributions
 - `mcp/lean_quantum_info_mcp.py` must remain **100% Python 3.9+ stdlib** (zero third-party pip packages).
 - Preserve all security guardrails (loopback default, `Origin:` CSRF block, constant-time Bearer token auth, strict repo-root `.lean` path sandbox, secret redaction).
-- Always run the syntax check and isolated self-test before submitting:
+- Always run the syntax check and isolated self-test before submitting (on Windows use `python` or `py -3` instead of `python3`; CI runs both on Linux, Windows and macOS):
 
 ```bash
 python3 -m py_compile mcp/lean_quantum_info_mcp.py
