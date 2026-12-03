@@ -73,7 +73,25 @@ elab "#closure_nonstandard_axioms" : command => do
   let lines := sorted.toList.map (fun n => s!"  {n}")
   logInfo m!"{sorted.size} closure declarations use a non-standard axiom:\n{"\n".intercalate lines}"
 
+/-- Fail unless the custom axioms stay out of the PhysProof closure: `QuantumInfo.Axioms`
+must not be imported, and no axiom outside `standardAxioms` may be declared in a
+closure module. (The list below would also catch this, but only as a diff in a long
+expectation; this check names the cause.) -/
+elab "#assert_closure_axiom_free" : command => do
+  let env ← getEnv
+  if env.header.moduleNames.contains `QuantumInfo.Axioms then
+    throwError "QuantumInfo.Axioms is in the import closure of QuantumInfo.PhysProof"
+  for (n, c) in env.constants.map₁.toList do
+    let .axiomInfo _ := c | continue
+    if standardAxioms.contains n then continue
+    let some idx := env.getModuleIdxFor? n | continue
+    let some m := env.header.moduleNames[idx.toNat]? | continue
+    if localLibraryRoots.any (·.isPrefixOf m) then
+      throwError "custom axiom {n} (declared in {m}) is in the PhysProof closure"
+
 end QuantumInfoTest
+
+#assert_closure_axiom_free
 
 /--
 info: 22 closure declarations use a non-standard axiom:

@@ -2,7 +2,7 @@
 
 This document provides a comprehensive overview of mathematical and physical definitions in the Lean-QuantumInfo library, explaining the exact conventions adopted, their motivations, and key theorems.
 
-> **Proof status.** This guide describes what the library *states*, not only what it has proved. Entries marked *(sorry)* are stated in Lean but their proof is, or depends on, a `sorry`; entries marked *(not formalized)* exist only as prose or a `TODO` comment; *(axiom)* means the proof rests on the custom axiom `sandwichedRenyiEntropy_DPI_ax`. Unmarked entries were not individually audited, so run `#print axioms <name>` before relying on one. For the PhysProof closure, the authoritative list of `sorry`-dependent declarations is [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).
+> **Proof status.** This guide describes what the library *states*, not only what it has proved. Entries marked *(sorry)* are stated in Lean but their proof is, or depends on, a `sorry`; entries marked *(not formalized)* exist only as prose or a `TODO` comment; *(axiom)* means the proof rests on the custom axiom `sandwichedRenyiEntropy_DPI_ax`, declared in [`QuantumInfo/Axioms.lean`](QuantumInfo/Axioms.lean) (the only file allowed to declare an axiom). Unmarked entries were not individually audited, so run `#print axioms <name>` before relying on one. For the PhysProof closure, the authoritative list of `sorry`-dependent declarations is [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).
 
 ---
 

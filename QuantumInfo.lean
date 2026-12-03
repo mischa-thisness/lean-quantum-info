@@ -9,6 +9,9 @@ import QuantumInfo.ForMathlib
 --The modules imported by the downstream PhysProof project
 import QuantumInfo.PhysProof
 
+--Custom axioms (see the module docstring); never imported by `QuantumInfo.PhysProof`
+import QuantumInfo.Axioms
+
 --Code
 import QuantumInfo.Finite.Channel.DegradableOrder
 import QuantumInfo.Finite.CPTPMap

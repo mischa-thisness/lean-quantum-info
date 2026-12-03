@@ -414,16 +414,6 @@ theorem sandwichedRenyiEntropy_DPI (hα : 1 ≤ α) (ρ σ : MState d) (Φ : CPT
     D̃_ α(Φ ρ‖Φ σ) ≤ D̃_ α(ρ‖σ) := by
   --If we want, we can prove this just for 1 < α, and then use continuity (above) to take the limit as
   -- α → 1.
+  -- Results that need this inequality use the axiom `sandwichedRenyiEntropy_DPI_ax`,
+  -- declared in `QuantumInfo.Axioms`, so that depending on it is a visible import.
   sorry
-
---Helps us track this one sorry for the GQSL
-axiom sandwichedRenyiEntropy_DPI_ax : type_of% @sandwichedRenyiEntropy_DPI
-
-/--
-info: 'sandwichedRenyiEntropy_DPI_ax' depends on axioms: [propext,
- sandwichedRenyiEntropy_DPI_ax,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in
-#print axioms sandwichedRenyiEntropy_DPI_ax

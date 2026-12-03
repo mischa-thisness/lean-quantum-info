@@ -36,7 +36,21 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
   - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-MIGRATION.md](LEAN-MIGRATION.md).
   - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — compile on `v4.32.2` with 0 errors and 0 custom axioms in the 45-module transitive closure, but the closure is **not sorry-free**: `SSA.lean` has no `sorry`, while 6 lines elsewhere in the closure do — `CPTPMap.Dual` 2, `ForMathlib.HermitianMat.Rpow` 2, `ForMathlib.MatrixNorm.TraceNorm` 1, `ForMathlib.Unitary` 1 — tracked in [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json), which the MCP self-test enforces so the count can only go down. The 22 closure declarations that depend on them (among them `MatrixMap.dual`, the trace-norm triangle inequality and `LinearMap.IsSymmetric.conj_unitary_eigenvalue_equiv`) are listed in [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean); none of them reaches the SSA results; the twelve public SSA results depend only on `propext`, `Classical.choice`, `Quot.sound`, pinned by `QuantumInfoTest/Axioms.lean`).
 - **Rich Formalized Quantum Information Library:**
-  - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and Generalized Quantum Stein's Lemma.
+  - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and a statement of the Generalized Quantum Stein's Lemma (not yet proved or built; see the status table below).
+
+### Status of the headline results
+
+"Proved" means the result builds on `v4.32.2` and `#print axioms` lists only `propext`, `Classical.choice` and `Quot.sound`. Run `#print axioms <name>` yourself before citing any other result.
+
+| Result | Lean name | Status |
+| --- | --- | --- |
+| Strong subadditivity of von Neumann entropy (and the eleven other public SSA results) | `Sᵥₙ_strong_subadditivity`, ... in `QuantumInfo.Finite.Entropy.SSA` | **Proved.** In the PhysProof closure and the default build; pinned by `QuantumInfoTest/Axioms.lean`. |
+| Data processing inequality for the sandwiched Rényi relative entropy (`1 ≤ α`) | `sandwichedRenyiEntropy_DPI` in `QuantumInfo.Finite.Entropy.DPI` | **Contains `sorry`.** The same statement is assumed as the custom axiom `sandwichedRenyiEntropy_DPI_ax`, declared only in [`QuantumInfo/Axioms.lean`](QuantumInfo/Axioms.lean). |
+| Data processing inequality for the quantum relative entropy `𝐃` | not stated separately | **Not formalized** as a theorem of its own; it would follow from the sandwiched Rényi DPI (see [DOC.md](DOC.md)). |
+| Hypothesis-testing bound used by Stein's lemma | `OptimalHypothesisRate.Ref81Lem5` in `QuantumInfo.Finite.ResourceTheory.HypothesisTesting` | **Proved modulo the named axiom** `sandwichedRenyiEntropy_DPI_ax`. In the default build. |
+| Generalized Quantum Stein's Lemma | `GeneralizedQSteinsLemma`, `limit_hypotesting_eq_limit_rel_entropy` in `QuantumInfo.Finite.ResourceTheory.SteinsLemma` | **Does not compile on `v4.32.2`; not in the default build** (imported only from `QuantumInfo/Experimental.lean`). Its proof rests on `sandwichedRenyiEntropy_DPI_ax`, and nothing checks it until the file builds again. |
+
+The PhysProof closure never imports `QuantumInfo.Axioms`: `QuantumInfoTest/ClosureSorries.lean` fails the build if it does, and CI rejects an `axiom` declared in any other file.
 
 ---
 

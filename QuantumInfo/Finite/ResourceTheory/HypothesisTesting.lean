@@ -9,6 +9,7 @@ import Mathlib.CategoryTheory.Functor.FullyFaithful
 import Mathlib.CategoryTheory.Monoidal.Braided.Basic
 import Mathlib.Data.EReal.Basic
 
+import QuantumInfo.Axioms
 import QuantumInfo.Finite.CPTPMap
 import QuantumInfo.Finite.Entropy
 import QuantumInfo.Finite.POVM

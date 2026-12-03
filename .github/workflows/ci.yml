@@ -156,6 +156,19 @@ jobs:
               print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
               sys.exit(1)
 
+          # Custom axioms live only in QuantumInfo/Axioms.lean, so that using one is a
+          # visible import (QuantumInfoTest/ClosureSorries.lean keeps it out of PhysProof).
+          axiom_rx = re.compile(r"^[ \t]*(?:@\[[^\]]*\][ \t]*)?(?:(?:private|protected|noncomputable|unsafe)[ \t]+)*axiom[ \t]+[^\s:]+[ \t]*[:({\[]", re.M)
+          stray_axioms = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and p.as_posix() != "QuantumInfo/Axioms.lean"
+              and axiom_rx.search(p.read_text(encoding="utf-8", errors="replace"))
+          ]
+          if stray_axioms:
+              print("Axiom placement check FAILED: axiom declared outside QuantumInfo/Axioms.lean in", ", ".join(stray_axioms))
+              sys.exit(1)
+
           # A guard that drops its messages, or no guard at all, checks nothing either.
           drop_rx = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b[^)]*\)\s*in\s*(?:set_option\s+\S+\s+\S+\s+in\s*)*#print\s+axioms")
           dropped = [
@@ -172,7 +185,7 @@ jobs:
               "qcmi_nonneg", "qcmi_le_2_log_dim", "qcmi_le_2_log_dim'",
           ]
           required_guards = [
-              ("QuantumInfo/Finite/Entropy/DPI.lean", "sandwichedRenyiEntropy_DPI_ax"),
+              ("QuantumInfo/Axioms.lean", "sandwichedRenyiEntropy_DPI_ax"),
               ("QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean", "limit_hypotesting_eq_limit_rel_entropy"),
           ] + [("QuantumInfoTest/Axioms.lean", name) for name in ssa_results]
           missing = [
