@@ -2401,7 +2401,9 @@ class LQIEngine:
                                 f"Discharge {target_desc} in Lean-QuantumInfo (Lean v4.32.2):\n"
                                 f"1. Call `lqi_audit_sorrys_and_axioms` filtered to module `{mod}` to find every sorry site.\n"
                                 f"2. Call `lqi_read_module` on `{mod}` (or specific declaration `{decl or '<name>'}`) and `lqi_search_declarations` for helper lemmas.\n"
-                                "3. Preserve the theorem statement verbatim (typed-sorry-over-weakening: NEVER weaken hypotheses or conclusions).\n"
+                                "3. Preserve the theorem statement verbatim (typed-sorry-over-weakening: NEVER weaken hypotheses or conclusions). "
+                                "Exception: if the statement is false (you have a concrete counterexample), do not try to prove it and do not turn it into an `axiom`; "
+                                "stop and report the counterexample so the statement can be corrected in a separate, clearly flagged change.\n"
                                 "4. Keep Lean 4.31/4.32 pitfalls in mind (`simpa ... using! h`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).\n"
                                 "5. Preview edits with `lqi_write_module(..., dry_run=true)` first, then apply with `verify_with_lean=true` or follow with `lqi_check_module`."
                             ),

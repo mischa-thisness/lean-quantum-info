@@ -36,6 +36,7 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
 ## Safety & Epistemic Guardrails
 
 - **Typed-Sorry-Over-Weakening:** Never weaken a theorem's statement or substitute vacuous `True` / `1 = 1` goals to silence Lean errors. `lqi_append_theorem_stub` rejects vacuous statements automatically.
+- **False Statements Are Reported, Not Preserved:** If a sorried statement has a concrete counterexample, do not try to prove it and never restate it as an `axiom`; report the counterexample so the statement is corrected in a separate, flagged change.
 - **Preview Before Mutating:** Use `dry_run: true` on `lqi_write_module` before overwriting existing proofs, and keep `create_backup: true` enabled.
 - **Respect Sandbox Boundaries:** Never attempt to bypass the repo-root `.lean` sandbox or modify `lean-toolchain`, `lakefile.lean`, or `lake-manifest.json` unless explicitly requested by the maintainer.
 - **Respect Local Lake Cache Checks:** Do not pass `force_run: true` to `lqi_check_module` or `lqi_run_build` when `.lake/packages` is missing unless the user wants Lake to download Mathlib over the network.

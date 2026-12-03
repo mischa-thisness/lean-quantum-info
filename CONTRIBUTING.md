@@ -30,6 +30,7 @@ Modules that do not compile yet live in `QuantumInfo/Experimental.lean`, outside
 ### 2. Typed-Sorry-Over-Weakening & Epistemic Hygiene
 - **Never weaken a theorem statement** or replace a goal with a vacuous proposition (`True`, `1 = 1`) just to pass compilation.
 - If a sub-lemma cannot yet be discharged, leave an honest typed `sorry` with a concise `-- TODO` explaining what remains.
+- **A false statement is corrected, not preserved.** If a sorried statement has a counterexample, do not turn it into an `axiom` (that makes the library inconsistent). Fix the statement in its own commit, record the counterexample in the docstring or commit message, and update the dependents.
 - **Zero silent kernel escapes:** Do not introduce `admit`, `sorryAx`, `native_decide`, `unsafe` declarations, `@[implemented_by]`, `@[extern]`, custom `axiom`s inside PhysProof's closure, or `set_option debug.skipKernelTC`.
 - Review [LEAN-MIGRATION.md](LEAN-MIGRATION.md) for reusable Lean 4.31/4.32 tactic patterns (`simpa ... using!`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).
 
