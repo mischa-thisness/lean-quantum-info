@@ -2598,6 +2598,10 @@ class LQIEngine:
         """
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         backups_root = self.repo_root / ".lqi-mcp-backups"
+        if backups_root.is_symlink() or not _is_relative_to(backups_root.resolve(), self.repo_root):
+            # A checkout that ships .lqi-mcp-backups as a link must not get file copies written
+            # elsewhere; failing here also stops the write that needed the backup.
+            raise OSError(f"{BACKUP_DIR_REL} is a link or leaves the repository; refusing to write backups")
         bfile = backups_root / stamp / rel_posix
         n = 0
         with self._backup_lock:
@@ -3105,7 +3109,9 @@ class LQIEngine:
                     size = fh.tell()
                     tail_bytes = min(size, 2 * 1024 * 1024)
                     fh.seek(size - tail_bytes)
-                    tail = fh.read().decode("utf-8", errors="replace").splitlines()
+                    # Split on "\n" only: str.splitlines also splits on U+2028, U+0085, ...,
+                    # which a crafted path or argument could use to hide its own entry.
+                    tail = [ln.rstrip("\r") for ln in fh.read().decode("utf-8", errors="replace").split("\n") if ln.strip()]
                 if tail_bytes < size and tail:
                     tail = tail[1:]  # first line may be cut in half
                 for ln in tail[-limit:]:
@@ -3269,8 +3275,10 @@ class LQIEngine:
             "tool": name,
             "ok": bool(ok),
             "error": payload.get("error"),
-            "path": payload.get("path") or (str(args.get("path") or "")[:300] or None),
-            "mode": args.get("mode") if isinstance(args.get("mode"), str) else None,
+            # Caller-controlled strings are clipped, so one huge argument cannot bloat the log
+            # or push earlier entries out of the window lqi://history reads.
+            "path": str(payload.get("path") or args.get("path") or "")[:300] or None,
+            "mode": args.get("mode")[:40] if isinstance(args.get("mode"), str) else None,
             "dry_run": payload.get("dry_run"),
             # Hashes of the whole file before and after the change, and diff line counts;
             # enough to match the log against git or a backup without storing contents.
@@ -3286,7 +3294,8 @@ class LQIEngine:
             "exit_code": payload.get("exit_code"),
         }
         entry = {k: v for k, v in entry.items() if v is not None}
-        line = json.dumps(entry, ensure_ascii=False)
+        # ASCII-only JSON: no raw U+2028/U+0085 that line-based readers treat as line breaks.
+        line = json.dumps(entry, ensure_ascii=True)
         LOG.info("audit %s", line)
         if not (self.writes_allowed() and self.config.get("agent_audit_log", True)):
             return
@@ -3738,7 +3747,13 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Request lines only (method, path, status); headers such as Authorization are never logged.
-        LOG.info("%s %s", self.address_string(), format % args)
+        # Escape control characters like the stdlib does, so a request line cannot inject
+        # terminal escapes or fake log lines into stderr.
+        message = format % args
+        table = getattr(self, "_control_char_table", None)
+        if table is not None:
+            message = message.translate(table)
+        LOG.info("%s %s", self.address_string(), message)
 
     @property
     def lqi_server(self) -> LQIHTTPServer:
@@ -4377,9 +4392,15 @@ def serve_stdio(engine: LQIEngine) -> int:
 
         # The resolved runtime token (env > config file > token file) also covers a
         # token or token file named only in config.json; empty falls back to the env/default file.
+        try:
+            blocked = locally_blocked_tool_call(engine, line)
+        except Exception:
+            # e.g. RecursionError on deeply nested JSON: answer locally (the parse below
+            # reports it) instead of letting the exception end the stdio server.
+            blocked = True
         proxied = (
             None
-            if locally_blocked_tool_call(engine, line)
+            if blocked
             else proxy_to_http_mcp(line, token=str(engine.config.get("agent_remote_token", "") or "") or None)
         )
         if proxied is not None:
@@ -5233,6 +5254,34 @@ def run_self_test(repo_root: Path) -> int:
             "audit.jsonl marks stdio calls with client=stdio",
             any(r.get("client") == "stdio" and r.get("path") == "QuantumInfo/Unicode.lean" for r in stdio_audit),
             str(stdio_audit[-2:])[:400],
+        )
+        # --read-only inspects each line for blocked tool calls before parsing it for dispatch;
+        # deeply nested JSON (RecursionError) there must not end the server either.
+        ro_env = dict(stdio_env)
+        ro_env.pop("LQI_ALLOW_WRITES", None)
+        try:
+            ro_proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--read-only"],
+                input=b"[" * 100000 + b"\n" + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping", "params": {}}).encode("utf-8") + b"\n",
+                capture_output=True, timeout=60, env=ro_env,
+            )
+            ro_replies = [json.loads(ln) for ln in ro_proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        except Exception as exc:  # pragma: no cover - reported as a failed check
+            ro_replies = [{"exception": str(exc)}]
+        check(
+            "read-only stdio survives deeply nested JSON and answers the next request",
+            any(r.get("id") is None and r.get("error", {}).get("code") == -32700 for r in ro_replies)
+            and any(r.get("id") == 9 and "result" in r for r in ro_replies),
+            str(ro_replies)[:400],
+        )
+        hide_engine = LQIEngine(dict(ws_cfg))
+        hide_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Hide X.lean", "mode": "create", "content": "-- h\n", "dry_run": True})
+        hist_rows = hide_engine.audit_history(HISTORY_RESOURCE_ENTRIES).get("entries", [])
+        check(
+            "audit.jsonl is ASCII and lqi://history keeps entries whose path holds U+2028",
+            " " not in (ws / AUDIT_LOG_REL).read_text(encoding="utf-8")
+            and any(r.get("path") == "QuantumInfo/Hide X.lean" for r in hist_rows),
+            str(hist_rows[-1:])[:400],
         )
         utf8_out = run_text_command(
             [sys.executable, "-c", "import sys; sys.stdout.buffer.write('ℝ ρ ⊗'.encode('utf-8') + b' \\xff')"],
