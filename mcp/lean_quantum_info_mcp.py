@@ -115,6 +115,8 @@ PROTECTED_WRITE_FILES = {
 # Tools whose calls are appended to the audit log (JSON Lines, git-ignored with the backups).
 AUDITED_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")
 AUDIT_LOG_REL = ".lqi-mcp-backups/audit.jsonl"
+# Who is calling, for the audit log: "stdio", or "http <client address>" (set per request thread).
+_REQUEST_CONTEXT = threading.local()
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 # Directories no tool may read or write through the path sandbox (compared case-insensitively).
@@ -753,6 +755,35 @@ def write_source(path: Path, text: str, eol: str = "\n") -> int:
     with open(path, "wb") as fh:
         fh.write(data)
     return len(data)
+
+
+def encode_source(text: str, eol: str = "\n") -> bytes:
+    """The bytes :func:`write_source` writes for ``text`` and ``eol``."""
+    return (text.replace("\n", eol) if eol != "\n" else text).encode("utf-8")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def diff_line_stats(diff_lines: Iterable[str]) -> Tuple[int, int]:
+    """(lines added, lines removed) of a unified diff, without its ---/+++ file headers.
+
+    Headers are skipped by position (everything before the first @@ hunk), because a
+    removed Lean comment line also starts with "---".
+    """
+    added = removed = 0
+    in_hunk = False
+    for ln in diff_lines:
+        if ln.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk:
+            continue
+        elif ln.startswith("+"):
+            added += 1
+        elif ln.startswith("-"):
+            removed += 1
+    return added, removed
 
 
 def regex_match_isolated(
@@ -1853,6 +1884,7 @@ class LQIEngine:
         self.repo_root = Path(config["repo_root"]).resolve()
         self.events = events if events is not None else EventHub()
         self._audit_lock = threading.Lock()
+        self._backup_lock = threading.Lock()
 
     def is_mcp_enabled(self) -> bool:
         return bool(self.config.get("agent_mcp_enabled", True))
@@ -2526,11 +2558,23 @@ class LQIEngine:
                 probe_dir.cleanup()
 
     def _backup_file(self, rel_posix: str, old_bytes: bytes) -> str:
-        """Save a byte-exact copy of a file under .lqi-mcp-backups/<UTC stamp>/ and return its repo path."""
+        """Save a byte-exact copy of a file under .lqi-mcp-backups/<UTC stamp>/ and return its repo path.
+
+        The stamp has microseconds; if a backup of the same file already exists under it
+        (two writes within one microsecond, or a coarse clock), a -<n> suffix keeps both.
+        """
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        bfile = self.repo_root / ".lqi-mcp-backups" / stamp / rel_posix
-        bfile.parent.mkdir(parents=True, exist_ok=True)
-        bfile.write_bytes(old_bytes)
+        backups_root = self.repo_root / ".lqi-mcp-backups"
+        bfile = backups_root / stamp / rel_posix
+        n = 0
+        with self._backup_lock:
+            while bfile.exists():
+                n += 1
+                bfile = backups_root / f"{stamp}-{n}" / rel_posix
+            bfile.parent.mkdir(parents=True, exist_ok=True)
+            # "xb": never overwrite an existing backup, even if another process raced us.
+            with open(bfile, "xb") as fh:
+                fh.write(old_bytes)
         return bfile.relative_to(self.repo_root).as_posix()
 
     def tool_write_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
@@ -2605,6 +2649,8 @@ class LQIEngine:
         diff_preview = "".join(diff_lines)
         if len(diff_preview) > 8000:
             diff_preview = diff_preview[:7960] + "\n... [diff truncated]\n"
+        lines_added, lines_removed = diff_line_stats(diff_lines)
+        new_bytes = encode_source(new_content, eol)
 
         backup_rel: Optional[str] = None
         bytes_written = 0
@@ -2637,6 +2683,10 @@ class LQIEngine:
             "line_ending": "crlf" if eol == "\r\n" else "lf",
             "lines_before": len(old_content.splitlines()),
             "lines_after": len(new_content.splitlines()),
+            "lines_added": lines_added,
+            "lines_removed": lines_removed,
+            "sha256_before": sha256_hex(old_bytes) if existed else None,
+            "sha256_after": sha256_hex(new_bytes),
             "backup_path": backup_rel,
             "diff_preview": diff_preview,
         }
@@ -2758,7 +2808,7 @@ class LQIEngine:
             prefix_txt = ("\n".join(header_parts) + "\n\n") if header_parts else ""
             new_content = prefix_txt + block + "\n"
 
-        diff_preview = "".join(
+        stub_diff = list(
             difflib.unified_diff(
                 old_content.splitlines(keepends=True),
                 new_content.splitlines(keepends=True),
@@ -2767,6 +2817,8 @@ class LQIEngine:
                 n=2,
             )
         )
+        diff_preview = "".join(stub_diff)
+        lines_added, lines_removed = diff_line_stats(stub_diff)
 
         backup_rel: Optional[str] = None
         if not dry_run:
@@ -2787,6 +2839,10 @@ class LQIEngine:
             "name": name,
             "created": not existed,
             "dry_run": dry_run,
+            "lines_added": lines_added,
+            "lines_removed": lines_removed,
+            "sha256_before": sha256_hex(old_bytes) if existed else None,
+            "sha256_after": sha256_hex(encode_source(new_content, eol)),
             "backup_path": backup_rel,
             "vacuity_check": "heuristic",
             "stub": block,
@@ -2931,12 +2987,19 @@ class LQIEngine:
         """
         entry: Dict[str, Any] = {
             "timestamp": _utc_now_iso(),
+            "client": str(getattr(_REQUEST_CONTEXT, "client", "") or "local"),
             "tool": name,
             "ok": bool(ok),
             "error": payload.get("error"),
             "path": payload.get("path") or (str(args.get("path") or "")[:300] or None),
             "mode": args.get("mode") if isinstance(args.get("mode"), str) else None,
             "dry_run": payload.get("dry_run"),
+            # Hashes of the whole file before and after the change, and diff line counts;
+            # enough to match the log against git or a backup without storing contents.
+            "sha256_before": payload.get("sha256_before"),
+            "sha256_after": payload.get("sha256_after"),
+            "lines_added": payload.get("lines_added"),
+            "lines_removed": payload.get("lines_removed"),
             "backup_path": payload.get("backup_path"),
             "targets": payload.get("targets"),
             "exit_code": payload.get("exit_code"),
@@ -3549,6 +3612,8 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
 
     def _run_guarded(self, handler: Any) -> None:
         """Run a request handler; an unexpected exception becomes a JSON 4xx/5xx, not a dropped connection."""
+        # Calls audited during this request record the peer address (one thread per connection).
+        _REQUEST_CONTEXT.client = f"http {sockaddr_label(self.client_address)}"
         try:
             handler()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -4009,6 +4074,7 @@ def locally_blocked_tool_call(engine: LQIEngine, line: str) -> bool:
 
 
 def serve_stdio(engine: LQIEngine) -> int:
+    _REQUEST_CONTEXT.client = "stdio"
     for raw, decode_err in iter_stdin_messages():
         if decode_err is not None:
             err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": decode_err}}
@@ -4641,6 +4707,27 @@ def run_self_test(repo_root: Path) -> int:
             and "2 + 2 = 4" not in audit_file.read_text(encoding="utf-8"),
             str(audit_rows)[:400],
         )
+        scratch_now = (ws / "QuantumInfo" / "Scratch.lean").read_bytes()
+        ed_rows = [r for r in audit_rows if r.get("tool") == "lqi_write_module" and r.get("mode") == "replace_text" and r.get("ok")]
+        check(
+            "audit.jsonl records client, before/after hashes and diff line counts",
+            bool(ed_rows)
+            and ed_rows[-1].get("client") == "local"
+            and ed_rows[-1].get("sha256_after") == hashlib.sha256(scratch_now).hexdigest()
+            and ed_rows[-1].get("sha256_before") == res_ed.get("sha256_before") != ed_rows[-1].get("sha256_after")
+            and ed_rows[-1].get("lines_added") == 1 and ed_rows[-1].get("lines_removed") == 1,
+            str(ed_rows[-1:])[:400],
+        )
+        check(
+            "diff line counts ignore ---/+++ headers but count removed '--' comment lines",
+            diff_line_stats(list(difflib.unified_diff(["-- old\n", "x\n"], ["x\n", "-- new\n"], "a/f", "b/f"))) == (1, 1),
+        )
+        twin_backups = {ws_engine._backup_file("QuantumInfo/Twin.lean", b"v%d" % i) for i in range(5)}
+        check(
+            "backups of one file made in quick succession never overwrite each other",
+            len(twin_backups) == 5 and sorted((ws / p).read_bytes() for p in twin_backups) == [b"v%d" % i for i in range(5)],
+            str(sorted(twin_backups)),
+        )
         quiet_engine = LQIEngine(dict(ws_cfg, agent_audit_log=False))
         quiet_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Scratch.lean", "mode": "create", "content": "-- x\n", "dry_run": True})
         check("agent_audit_log=false leaves audit.jsonl alone", len(audit_file.read_text(encoding="utf-8").splitlines()) == len(audit_rows))
@@ -4787,6 +4874,15 @@ def run_self_test(repo_root: Path) -> int:
             "stdio write of ρ/ℝ/⊗/𝐃 lands as exact UTF-8 bytes",
             uni_file.exists() and uni_file.read_bytes() == uni_src.encode("utf-8"),
             (stdio_proc.stderr.decode("utf-8", errors="replace")[-400:] if stdio_proc else ""),
+        )
+        try:
+            stdio_audit = [json.loads(ln) for ln in (ws / AUDIT_LOG_REL).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except (OSError, ValueError):
+            stdio_audit = []
+        check(
+            "audit.jsonl marks stdio calls with client=stdio",
+            any(r.get("client") == "stdio" and r.get("path") == "QuantumInfo/Unicode.lean" for r in stdio_audit),
+            str(stdio_audit[-2:])[:400],
         )
         utf8_out = run_text_command(
             [sys.executable, "-c", "import sys; sys.stdout.buffer.write('ℝ ρ ⊗'.encode('utf-8') + b' \\xff')"],
