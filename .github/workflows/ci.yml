@@ -182,5 +182,26 @@ jobs:
           if weak_guards:
               print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
               sys.exit(1)
+
+          # A guard that drops its messages, or no guard at all, checks nothing either.
+          drop_rx = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b[^)]*\)\s*in\s*(?:set_option\s+\S+\s+\S+\s+in\s*)*#print\s+axioms")
+          dropped = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and drop_rx.search(p.read_text(encoding="utf-8", errors="replace"))
+          ]
+          required_guards = {
+              "QuantumInfo/Finite/Entropy/DPI.lean": "sandwichedRenyiEntropy_DPI_ax",
+              "QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean": "limit_hypotesting_eq_limit_rel_entropy",
+          }
+          missing = [
+              f"{f} ({name})"
+              for f, name in required_guards.items()
+              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"\b",
+                               (root / f).read_text(encoding="utf-8", errors="replace"))
+          ]
+          if dropped or missing:
+              print("Axiom guard check FAILED: drop in", dropped, "missing", missing)
+              sys.exit(1)
           print("Integrity & hygiene checks PASSED")
           PY
