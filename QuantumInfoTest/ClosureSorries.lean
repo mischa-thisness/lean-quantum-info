@@ -76,7 +76,7 @@ elab "#closure_nonstandard_axioms" : command => do
 end QuantumInfoTest
 
 /--
-info: 30 closure declarations use a non-standard axiom:
+info: 29 closure declarations use a non-standard axiom:
   CPTPMap.dual
   CPTPMap.dual.PTP_POVM
   CPTPMap.dual_pos
@@ -103,7 +103,6 @@ info: 30 closure declarations use a non-standard axiom:
   MatrixMap.dual_id
   MatrixMap.dual_kron
   MatrixMap.dual_unique
-  MatrixMap.exists_kraus
   MatrixMap.piProd
   MatrixMap.piProd_comp
   Module.Basis.piTensorProduct

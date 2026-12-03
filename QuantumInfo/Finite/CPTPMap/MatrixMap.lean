@@ -121,8 +121,9 @@ def of_kraus (M N : κ → Matrix B A R) : MatrixMap A B R :=
     map_smul' r x := by rw [RingHom.id_apply, Matrix.mul_smul, Matrix.smul_mul]
   }
 
-def exists_kraus (Φ : MatrixMap A B R) : ∃ r : ℕ, ∃ (M N : Fin r → Matrix B A R), Φ = of_kraus M N :=
-  sorry
+-- A Kraus form for completely positive maps is `MatrixMap.IsCompletelyPositive.exists_kraus`.
+-- No general `exists_kraus` is stated here: with only `[Star R]` (no laws) it is false, since
+-- `star := fun _ ↦ 0` makes every `of_kraus M N` zero.
 
 end kraus
 

@@ -8,7 +8,7 @@ toolchain, not just the v4.31.0 waypoint. All five modules PhysProof imports —
 `Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`,
 `Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — build with 0 errors
 (8699 jobs). "Green" means *compiles*, not *sorry-free*: the 45-module closure
-still has 12 lines with `sorry` (13 `sorry` terms) in 7 modules, and 30 closure
+still has 11 lines with `sorry` (12 `sorry` terms) in 7 modules, and 29 closure
 declarations depend on them. The per-module counts are tracked in
 [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json) (enforced by the
 MCP self-test) and the affected declarations in
