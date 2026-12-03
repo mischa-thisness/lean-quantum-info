@@ -392,7 +392,7 @@ jobs:
       # Named explicitly so that dropping QuantumInfoTest from the default
       # targets, or an import from QuantumInfoTest.lean, cannot skip a guard.
       - name: Build the axiom guards and closure sorry list explicitly
-        run: lake build QuantumInfoTest QuantumInfoTest.Axioms QuantumInfoTest.ClosureSorries QuantumInfoTest.API
+        run: lake build QuantumInfoTest QuantumInfoTest.Axioms QuantumInfoTest.ClosureSorries QuantumInfoTest.API QuantumInfoTest.AxiomPlacement
 
       - name: Build ClassicalInfo
         run: |
