@@ -29,7 +29,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
 
 - **AI-Native / Full MCP Controllability (Zero Pip Dependencies):**
   - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.11+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
-  - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, comment-aware epistemic auditing (`sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (with a heuristic screen for vacuous statements), and Lake type-checking/builds.
+  - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, a comment-aware lexical scan for `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque` and `#exit` (with Lean-backed `#print axioms` per declaration via `lqi_check_module(print_axioms=true)`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (with a heuristic screen for vacuous statements), and Lake type-checking/builds.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`, which also stops the server from running Lean or Lake), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
 - **PhysProof `v4.32.2` Compatibility Fork:**
@@ -105,7 +105,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|an
 | `lqi_list_modules` | Yes | List Lean modules across `QuantumInfo`/`ClassicalInfo`/`StatMech` with lines, declarations, sorrys, and imports |
 | `lqi_search_declarations` | Yes | Search `theorem`, `lemma`, `def`, `structure`, `class`, `instance`, `abbrev`, `axiom`, `inductive`, `opaque` by substring or regex |
 | `lqi_read_module` | Yes | Read a module by dot name or relative path, line slice, or exact `declaration` body + docstring |
-| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
+| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware **lexical** scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide` / `decide +native`, `ofReduceBool`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass options. A fast pre-check: it cannot see `sorry` reached through other declarations; `lqi_check_module(print_axioms=true)` asks Lean |
 | `lqi_import_graph` | Yes | Direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid graph |
 | `lqi_check_module` | No (runs Lean) | Invoke `lake env lean <file>` with structured `file:line:col` diagnostics or clean toolchain availability report; `ok` requires a clean compile with no `declaration uses 'sorry'` warning. Lean elaborates the lakefile and the file, which can run code; off under `--read-only` |
 | `lqi_write_module` | No | Sandboxed create/overwrite/`replace_text`/`replace_range` on `.lean` files with `dry_run` diff preview, backup, and optional Lean verification |
@@ -118,7 +118,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|an
 ### What Your AI Agent Can Do (Example Prompts)
 
 - **Search & read exact Lean 4 theorem statements (Read):** *"Find every theorem about Strong Subadditivity or Data Processing Inequality and show me the exact signature and proof body of `SSA`."* → calls `lqi_search_declarations` and `lqi_read_module(declaration=...)`.
-- **Run a comment-aware epistemic audit (Read):** *"Audit the 45-module PhysProof transitive closure for any `sorry`, `admit`, custom `axiom`, `native_decide`, or `unsafe` declarations, and render its local import graph."* → calls `lqi_audit_sorrys_and_axioms(physproof_closure_only=true)` and `lqi_import_graph`.
+- **Run a lexical sorry/axiom scan, then confirm with Lean (Read):** *"Audit the 45-module PhysProof transitive closure for any `sorry`, `admit`, custom `axiom`, `native_decide`, or `unsafe` declarations, and render its local import graph."* → calls `lqi_audit_sorrys_and_axioms(physproof_closure_only=true)` and `lqi_import_graph`, then `lqi_check_module(print_axioms=true)` on the modules that matter.
 - **Preview & apply sandboxed proof edits (Write + Guardrail):** *"Generate a `dry_run` unified diff replacing a `sorry` in a target `.lean` file, apply it with an automatic backup, and type-check via `lake env lean`."* → calls `lqi_write_module(dry_run=true)` → `lqi_write_module(dry_run=false)` → `lqi_check_module` (strict repo sandbox blocks edits to `lean-toolchain`, `lakefile.lean`, `lake-manifest.json`, and `.git/`).
 - **Scaffold non-vacuous theorem stubs (Write + Guardrail):** *"Append a typed lemma stub for relative entropy monotonicity without weakening the statement."* → calls `lqi_append_theorem_stub` (its heuristic screen rejects obvious vacuous stubs such as `True` or `1 = 1`).
 - **Verify the 5-module PhysProof closure (Write/Build):** *"Run `lake build` on the PhysProof closure and report root vs cascade errors."* → calls `lqi_run_build(target="physproof_closure")`.
@@ -136,7 +136,7 @@ curl -s http://127.0.0.1:18438/api/v1/status
 # Search declarations for Strong Subadditivity
 curl -s "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
 
-# Run comment-aware epistemic audit
+# Run the comment-aware lexical sorry/axiom scan
 curl -s "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
 
 # Subscribe to real-time SSE events

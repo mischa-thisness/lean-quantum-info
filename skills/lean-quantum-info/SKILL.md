@@ -27,7 +27,7 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
 - **Orient in 1 call:** `lqi_overview`
 - **Find definitions/theorems fast:** `lqi_search_declarations(query="...", kind="theorem"|"def"|"structure", namespace="...")`
 - **Read exact declaration body without loading 1,400-line files:** `lqi_read_module(module="QuantumInfo.Finite.MState", declaration="MState")`
-- **Epistemic soundness audit:** `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only=false)`
+- **Sorry/axiom scan (lexical pre-check):** `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only=false)`; confirm with Lean via `lqi_check_module(module="...", print_axioms=true)`, which reports what each declaration really depends on
 - **Dependency analysis & diagrams:** `lqi_import_graph(module="QuantumInfo.Finite.Entropy.SSA", format="mermaid")`
 - **Preview before editing:** `lqi_write_module(path="...", mode="replace_text", old_text="...", new_text="...", dry_run=true)`
 - **Scaffold honest open theorems:** `lqi_append_theorem_stub(path="...", name="...", binders="...", statement="...")`

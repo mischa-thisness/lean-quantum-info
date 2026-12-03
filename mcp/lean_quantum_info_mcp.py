@@ -82,6 +82,19 @@ PHYSPROOF_SORRY_BUDGET_FILE = "physproof-closure-sorrys.json"
 # Audit categories that leave a proof incomplete (`stop` discards the rest of a tactic block).
 SORRY_LIKE_CATEGORIES = ("sorry", "admit", "stop")
 
+# Axioms every Mathlib proof may use; lqi_check_module(print_axioms=true) flags any other.
+STANDARD_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
+
+# A line at column 0 that starts one of these commands ends the preceding declaration's
+# span, so trailing `example`s, `#guard_msgs`, `end` etc. are not attributed to it.
+DECL_SPAN_BREAK_RX = re.compile(
+    r"^(?:end\b|namespace\b|section\b|noncomputable\s+section\b|example\b|#[A-Za-z_]|open\b|variable\b|"
+    r"universe\b|set_option\b|attribute\b|@\[|/--|mutual\b|deriving\b|omit\b|include\b)"
+)
+
+# Optional attribute and modifier prefix of a declaration header (leading indentation allowed).
+_DECL_PREFIX = r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|local|scoped|nonrec)\s+)*"
+
 PROTECTED_WRITE_FILES = {
     "lakefile.lean",
     "lakefile.toml",
@@ -978,6 +991,10 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
     for i, d in enumerate(decls):
         start_0 = d["line"] - 1
         end_0 = (decls[i + 1]["line"] - 2) if (i + 1 < len(decls)) else (len(raw_lines) - 1)
+        for j in range(start_0 + 1, end_0 + 1):
+            if DECL_SPAN_BREAK_RX.match(clean_lines[j]):
+                end_0 = j - 1
+                break
         # Trim trailing blank/comment-only lines from declaration span
         while end_0 > start_0 and not clean_lines[end_0].strip():
             end_0 -= 1
@@ -1000,26 +1017,21 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
         ("sorry", "warning", re.compile(r"\bsorry\b")),
         ("admit", "warning", re.compile(r"\badmit\b")),
         ("stop", "warning", re.compile(r"(?<![\w.'])stop(?![\w'!?])")),
-        ("axiom", "high", re.compile(r"^(?:(?:private|protected|local|scoped)\s+)*axiom\b")),
+        ("axiom", "high", re.compile(_DECL_PREFIX + r"axiom\b")),
         ("sorryAx", "critical", re.compile(r"\bsorryAx\b")),
-        ("native_decide", "high", re.compile(r"\bnative_decide\b")),
-        (
-            "unsafe_decl",
-            "high",
-            re.compile(r"^(?:(?:private|protected|noncomputable|partial|local|scoped)\s+)*unsafe\b"),
-        ),
+        ("native_decide", "high", re.compile(r"\bnative_decide\b|\bdecide\s*\+\s*native\b")),
+        ("reduce_bool", "critical", re.compile(r"\b(?:Lean\.)?(?:ofReduceBool|ofReduceNat|trustCompiler)\b")),
+        ("unsafe_decl", "high", re.compile(_DECL_PREFIX + r"unsafe\b")),
         ("implemented_by", "high", re.compile(r"\bimplemented_by\b")),
         ("extern", "high", re.compile(r"@\[[^\]]*\bextern\b")),
-        (
-            "opaque",
-            "info",
-            re.compile(r"^(?:(?:private|protected|noncomputable|local|scoped)\s+)*opaque\b"),
-        ),
+        ("opaque", "info", re.compile(_DECL_PREFIX + r"opaque\b")),
         (
             "kernel_bypass_option",
             "critical",
             re.compile(r"\bset_option\s+(?:debug\.skipKernelTC|warn\.sorry\s+false)\b"),
         ),
+        # `#exit` stops elaboration: nothing after it in the file is checked.
+        ("exit_command", "high", re.compile(r"^\s*#exit\b")),
     ]
 
     for idx, cline in enumerate(clean_lines):
@@ -1049,7 +1061,10 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
         k = d["kind"]
         counts_by_kind[k] = counts_by_kind.get(k, 0) + 1
 
-    sorry_count = sum(1 for f in audit_findings if f["category"] in SORRY_LIKE_CATEGORIES)
+    # sorry_count counts occurrences (two `sorry` on one line count twice); sorry_lines
+    # counts lines, which is what the tracked closure budget uses.
+    sorry_count = sum(f["occurrences"] for f in audit_findings if f["category"] in SORRY_LIKE_CATEGORIES)
+    sorry_lines = len({f["line"] for f in audit_findings if f["category"] in SORRY_LIKE_CATEGORIES})
     axiom_count = sum(1 for f in audit_findings if f["category"] == "axiom")
 
     return {
@@ -1062,6 +1077,7 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
         "declaration_count": len(decls),
         "counts_by_kind": counts_by_kind,
         "sorry_count": sorry_count,
+        "sorry_lines": sorry_lines,
         "axiom_count": axiom_count,
         "audit_findings": audit_findings,
     }
@@ -1217,12 +1233,14 @@ def inspect_toolchain_info(repo_root: Path) -> Dict[str, Any]:
     }
 
 
-def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
+def parse_lean_diagnostics(output: str, probe_from_line: Optional[int] = None) -> Dict[str, Any]:
     """Parse diagnostics from `lean` (file-first), `lake build` (severity-first) or `lean --json` output.
 
     Lake summary lines (`error: Lean exited with code 1`, `error: build failed`, ...) are
     counted separately as `lake_meta_errors`, not as root errors. `declaration uses 'sorry'`
-    warnings are also reported as `sorry_warnings` with their locations.
+    warnings are also reported as `sorry_warnings` with their locations. With
+    `probe_from_line`, errors at or after that line come from appended `#print axioms`
+    probes and are returned as `probe_errors` instead of being counted.
     """
     diags: List[Dict[str, Any]] = []
     root_errors = 0
@@ -1230,10 +1248,15 @@ def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
     warnings = 0
     meta_errors = 0
     sorry_locations: List[Dict[str, Any]] = []
+    probe_errors: List[Dict[str, Any]] = []
 
     def add(file: str, line_no: int, col: int, sev: str, msg: str) -> None:
         nonlocal root_errors, cascade_errors, warnings
         sev = "info" if sev == "information" else sev
+        if probe_from_line is not None and line_no >= probe_from_line:
+            if sev == "error":
+                probe_errors.append({"line": line_no, "message": msg})
+            return
         diags.append({"file": file, "line": line_no, "column": col, "severity": sev, "message": msg})
         if sev == "error":
             if "bad import" in msg.lower():
@@ -1294,6 +1317,7 @@ def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
         "sorry_warnings": len(sorry_locations),
         "sorry_locations": sorry_locations[:200],
         "lake_meta_errors": meta_errors,
+        "probe_errors": probe_errors[:200],
     }
 
 
@@ -1431,7 +1455,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_audit_sorrys_and_axioms",
         "Audit Sorrys, Axioms & Kernel Escapes",
-        "Comment-aware exhaustive epistemic audit scanning all sorry, admit, stop, axiom, sorryAx, native_decide, unsafe declarations, implemented_by, extern, opaque, and kernel bypass options across the library.",
+        "Comment-aware lexical (text) scan for sorry, admit, stop, axiom, sorryAx, native_decide / decide +native, ofReduceBool / trustCompiler, unsafe declarations, implemented_by, extern, opaque, #exit, and kernel bypass options across the library. A fast pre-check, not a proof: it cannot see sorry reached through other declarations or check that files compile; use lqi_check_module(print_axioms=true) for Lean's own answer.",
         {
             "module": {"type": "string", "description": "Optional module or path prefix filter."},
             "include_escapes": {"type": "boolean", "default": True},
@@ -1459,6 +1483,11 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 600, "default": 120},
             "extra_args": {"type": "array", "items": {"type": "string"}, "description": "Optional Lean CLI flags from a fixed allowlist: --json, --tstack=<n>, -DmaxHeartbeats=<n>0>, -DmaxRecDepth=<n>0>, -DsynthInstance.maxHeartbeats=<n>0>, -DsynthInstance.maxSize=<n>0>, -DwarningAsError=<bool>, -Dpp.*, -Dtrace.*, -Dlinter.*. debug.* and warn.* options are refused. Any extra flag sets trust_degraded=true in the result."},
             "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake even if .lake/packages cache is missing."},
+            "print_axioms": {
+                "type": "boolean",
+                "default": False,
+                "description": "Also run `#print axioms` on every named declaration of the file (in a temporary copy outside the repo) and report each one's axioms, the declarations that depend on sorryAx (also through other modules) and any axiom beyond propext, Classical.choice and Quot.sound. ok is then false if any declaration depends on sorryAx or a nonstandard axiom.",
+            },
         },
         required=["module"],
         read_only=False,
@@ -1527,7 +1556,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
 RESOURCES_SPEC: List[Dict[str, Any]] = [
     {"uri": "lqi://overview", "name": "Repository Overview", "description": "Toolchain, library counts, declaration/sorry totals, and PhysProof closure health.", "mimeType": "application/json"},
     {"uri": "lqi://modules", "name": "Lean Module Index", "description": "All Lean 4 modules with lines, declarations, sorry counts, and imports.", "mimeType": "application/json"},
-    {"uri": "lqi://sorrys", "name": "Epistemic Sorry & Axiom Audit", "description": "Comment-aware audit of every sorry, admit, stop, axiom, and kernel escape.", "mimeType": "application/json"},
+    {"uri": "lqi://sorrys", "name": "Lexical Sorry & Axiom Scan", "description": "Comment-aware lexical scan for sorry, admit, stop, axiom, and kernel escapes (a pre-check; `#print axioms` is authoritative).", "mimeType": "application/json"},
     {"uri": "lqi://toolchain", "name": "Toolchain & Lake Manifest", "description": "lean-toolchain, lakefile libraries, Mathlib pin, local Lake readiness, and redacted MCP config.", "mimeType": "application/json"},
 ]
 
@@ -1560,6 +1589,46 @@ PROMPTS_SPEC: List[Dict[str, Any]] = [
 # ---------------------------------------------------------------------------
 # Core Engine (Tool Execution, Resource Read, Prompt Generation, JSON-RPC 2.0)
 # ---------------------------------------------------------------------------
+
+AXIOM_PROBE_KINDS = {"theorem", "lemma", "def", "irreducible_def", "abbrev", "instance", "structure", "class", "inductive", "axiom", "opaque"}
+MAX_AXIOM_PROBES = 2000
+_PLAIN_NAME_PART_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_'!?]*$")
+
+
+def axiom_probe_names(declarations: List[Dict[str, Any]]) -> List[str]:
+    """Full names to pass to `#print axioms`, from the lexical declaration index."""
+    names: List[str] = []
+    seen: Set[str] = set()
+    for d in declarations:
+        full = str(d.get("full_name", ""))
+        if d.get("kind") not in AXIOM_PROBE_KINDS or not full or "<anonymous>" in full:
+            continue
+        if "«" not in full:
+            parts = full.split(".")
+            if not all(parts):
+                continue
+            full = ".".join(p if _PLAIN_NAME_PART_RX.match(p) else f"«{p}»" for p in parts)
+        if full not in seen:
+            seen.add(full)
+            names.append(full)
+        if len(names) >= MAX_AXIOM_PROBES:
+            break
+    return names
+
+
+_PRINT_AXIOMS_RX = re.compile(r"'(?P<name>[^\n]+?)' depends on axioms: \[(?P<axioms>[^\]]*)\]")
+_PRINT_NO_AXIOMS_RX = re.compile(r"'(?P<name>[^\n]+?)' does not depend on any axioms")
+
+
+def parse_print_axioms(output: str) -> Dict[str, List[str]]:
+    """Map declaration name -> axioms from `#print axioms` output (lists may wrap across lines)."""
+    result: Dict[str, List[str]] = {}
+    for m in _PRINT_AXIOMS_RX.finditer(output):
+        result[m.group("name")] = sorted(a.strip() for a in m.group("axioms").replace("\n", " ").split(",") if a.strip())
+    for m in _PRINT_NO_AXIOMS_RX.finditer(output):
+        result.setdefault(m.group("name"), [])
+    return result
+
 
 def statement_looks_vacuous(statement: str) -> bool:
     """Heuristic screen for placeholder statements; it catches common forms, not every vacuous Prop.
@@ -1627,8 +1696,10 @@ class LQIEngine:
         total_decls = 0
         decl_kinds_total: Dict[str, int] = {}
         total_sorrys = 0
+        total_sorry_lines = 0
         total_axioms = 0
         pp_sorrys = 0
+        pp_sorry_occurrences = 0
         pp_axioms = 0
         pp_sorry_modules: Dict[str, int] = {}
 
@@ -1644,14 +1715,16 @@ class LQIEngine:
             total_lines += info["lines"]
             total_decls += info["declaration_count"]
             total_sorrys += info["sorry_count"]
+            total_sorry_lines += info["sorry_lines"]
             total_axioms += info["axiom_count"]
             for k, v in info["counts_by_kind"].items():
                 decl_kinds_total[k] = decl_kinds_total.get(k, 0) + v
             if m in pp_set:
-                pp_sorrys += info["sorry_count"]
+                pp_sorrys += info["sorry_lines"]
+                pp_sorry_occurrences += info["sorry_count"]
                 pp_axioms += info["axiom_count"]
-                if info["sorry_count"]:
-                    pp_sorry_modules[m] = info["sorry_count"]
+                if info["sorry_lines"]:
+                    pp_sorry_modules[m] = info["sorry_lines"]
 
         budget = load_closure_sorry_budget(self.repo_root)
 
@@ -1670,8 +1743,12 @@ class LQIEngine:
                 "declarations": total_decls,
                 "declarations_by_kind": decl_kinds_total,
                 "sorrys": total_sorrys,
+                "sorry_lines": total_sorry_lines,
                 "axioms": total_axioms,
             },
+            "audit_method": "lexical",
+            "audit_note": "Counts come from a comment-aware text scan, not from Lean. Use lqi_check_module(print_axioms=true) "
+            "or `#print axioms` for what a declaration really depends on.",
             "by_library": by_lib,
             "physproof_closure": {
                 "aggregator": scan["physproof_aggregator"],
@@ -1679,6 +1756,7 @@ class LQIEngine:
                 "root_modules": scan["physproof_roots"],
                 "transitive_module_count": len(pp_set),
                 "sorry_lines": pp_sorrys,
+                "sorry_occurrences": pp_sorry_occurrences,
                 "sorry_modules": dict(sorted(pp_sorry_modules.items())),
                 "sorry_budget_file": PHYSPROOF_SORRY_BUDGET_FILE,
                 "sorry_budget": budget["sorry_lines"] if budget else None,
@@ -1723,6 +1801,7 @@ class LQIEngine:
                     "declaration_count": info["declaration_count"],
                     "counts_by_kind": info["counts_by_kind"],
                     "sorry_count": info["sorry_count"],
+                    "sorry_lines": info["sorry_lines"],
                     "axiom_count": info["axiom_count"],
                     "local_import_count": len(scan["imports_local"].get(m, [])),
                     "external_import_count": len(scan["imports_external"].get(m, [])),
@@ -1915,6 +1994,7 @@ class LQIEngine:
         core_cats = {"sorry", "admit", "stop", "axiom"}
         findings: List[Dict[str, Any]] = []
         counts_by_cat: Dict[str, int] = {}
+        occ_by_cat: Dict[str, int] = {}
         by_module_map: Dict[str, Dict[str, Any]] = {}
         pp_closure_axioms = 0
         pp_closure_sorrys = 0
@@ -1936,6 +2016,7 @@ class LQIEngine:
                 findings.append(f)
                 cat = f["category"]
                 counts_by_cat[cat] = counts_by_cat.get(cat, 0) + 1
+                occ_by_cat[cat] = occ_by_cat.get(cat, 0) + f.get("occurrences", 1)
                 bm = by_module_map.setdefault(
                     m,
                     {"module": m, "path": info["path"], "physproof_closure": m in pp_set, "total": 0, "categories": {}},
@@ -1947,13 +2028,18 @@ class LQIEngine:
 
         return True, {
             "ok": True,
+            "method": "lexical",
+            "limitations": "Comment-aware regex scan of source text, not of elaborated terms: it cannot see sorry reached "
+            "through other declarations, sorry-producing macros defined under other names, or whether a file compiles. "
+            "Treat it as a fast pre-check; lqi_check_module(print_axioms=true) or `#print axioms` is authoritative.",
             "summary": {
                 "total_findings": len(findings),
                 "files_affected": len(by_module),
                 "counts_by_category": counts_by_cat,
-                "sorry_count": counts_by_cat.get("sorry", 0),
-                "admit_count": counts_by_cat.get("admit", 0),
-                "stop_count": counts_by_cat.get("stop", 0),
+                "occurrences_by_category": occ_by_cat,
+                "sorry_count": occ_by_cat.get("sorry", 0),
+                "admit_count": occ_by_cat.get("admit", 0),
+                "stop_count": occ_by_cat.get("stop", 0),
                 "axiom_count": counts_by_cat.get("axiom", 0),
                 "physproof_closure_axiom_free": (pp_closure_axioms == 0),
                 "physproof_closure_sorry_lines": pp_closure_sorrys,
@@ -2084,6 +2170,7 @@ class LQIEngine:
 
         timeout_s = max(5, min(600, int(args.get("timeout_seconds", self.config.get("lake_timeout_seconds", 120)))))
         force_run = bool(args.get("force_run", False))
+        print_axioms = bool(args.get("print_axioms", False))
         extra_args_raw = args.get("extra_args") or []
         extra_args: List[str] = []
         if isinstance(extra_args_raw, list):
@@ -2098,6 +2185,8 @@ class LQIEngine:
                         "-DsynthInstance.maxHeartbeats/maxSize=<n>0>, -DwarningAsError=<bool>, -Dpp.*, -Dtrace.*, -Dlinter.*.",
                     }
                 extra_args.append(fs)
+        if print_axioms and "--json" in extra_args:
+            return False, {"ok": False, "error": "print_axioms_incompatible_with_json"}
 
         tc = inspect_toolchain_info(self.repo_root)
         env = tc["local_environment"]
@@ -2128,18 +2217,67 @@ class LQIEngine:
                 + "`), or pass `force_run: true` to invoke `lake env lean` directly.",
             }
 
-        cmd = ["lake", "env", "lean"] + extra_args + [rel_posix]
+        probe_dir: Optional[tempfile.TemporaryDirectory] = None
+        probe_from_line: Optional[int] = None
+        probe_names: List[str] = []
+        lean_target = rel_posix
+        if print_axioms:
+            # Check a copy with `#print axioms` probes appended, so one Lean run gives both the
+            # file's diagnostics and Lean's own account of what each declaration depends on.
+            src_text, _ = decode_source(target.read_bytes())
+            probe_names = axiom_probe_names(parse_lean_file(target, self.repo_root)["declarations"])
+            src_text = src_text.rstrip("\n")
+            probe_from_line = len(src_text.splitlines()) + 2
+            probe_dir = tempfile.TemporaryDirectory(prefix="lqi_axioms_")
+            probe_file = Path(probe_dir.name) / target.name
+            probe_file.write_text(
+                src_text + "\n\n" + "".join(f"set_option pp.fullNames true in #print axioms {n}\n" for n in probe_names),
+                encoding="utf-8",
+                newline="\n",
+            )
+            lean_target = str(probe_file)
+
+        cmd = ["lake", "env", "lean"] + extra_args + [lean_target]
         t0 = time.monotonic()
         try:
             proc = run_text_command(cmd, cwd=str(self.repo_root), timeout=timeout_s)
             elapsed = round(time.monotonic() - t0, 3)
             combined = (proc.stdout + "\n" + proc.stderr).strip()
-            diag = parse_lean_diagnostics(combined)
-            compiled = proc.returncode == 0 and diag["root_errors"] == 0 and diag["cascade_bad_import_errors"] == 0
+            diag = parse_lean_diagnostics(combined, probe_from_line=probe_from_line)
+            if probe_dir is not None:
+                for d in diag["diagnostics"]:
+                    if d["file"] and Path(d["file"]).name == target.name:
+                        d["file"] = rel_posix
+                for loc in diag["sorry_locations"]:
+                    if loc["file"] and Path(loc["file"]).name == target.name:
+                        loc["file"] = rel_posix
+            clean_exit = proc.returncode == 0 or bool(diag["probe_errors"])
+            compiled = clean_exit and diag["root_errors"] == 0 and diag["cascade_bad_import_errors"] == 0
             sorry_free = diag["sorry_warnings"] == 0
             # Lean exits 0 for a file full of sorry (it only warns), so `ok` also requires
             # that no declaration uses sorry. `compiled` keeps the bare compile result.
             ok = compiled and sorry_free
+            axiom_report: Dict[str, Any] = {}
+            if print_axioms:
+                axioms = parse_print_axioms(combined)
+                sorry_dependent = sorted(n for n, ax in axioms.items() if "sorryAx" in ax)
+                nonstandard = {
+                    n: [a for a in ax if a not in STANDARD_AXIOMS and a != "sorryAx"]
+                    for n, ax in sorted(axioms.items())
+                    if any(a not in STANDARD_AXIOMS and a != "sorryAx" for a in ax)
+                }
+                axioms_clean = compiled and not sorry_dependent and not nonstandard
+                ok = ok and axioms_clean
+                axiom_report = {
+                    "axioms_checked": True,
+                    "axioms_clean": axioms_clean,
+                    "declarations_probed": len(probe_names),
+                    "declarations_resolved": len(axioms),
+                    "sorry_dependent_declarations": sorry_dependent,
+                    "nonstandard_axioms": nonstandard,
+                    "axioms": axioms,
+                    "axiom_probe_errors": diag["probe_errors"],
+                }
             payload = {
                 "ok": ok,
                 "checked": True,
@@ -2159,6 +2297,7 @@ class LQIEngine:
                 "warnings": diag["warnings"],
                 "sorry_warnings": diag["sorry_warnings"],
                 "sorry_locations": diag["sorry_locations"],
+                **axiom_report,
                 "output_tail": combined[-4000:],
             }
             self.events.publish("check_finished", {"module": payload["module"], "exit_code": proc.returncode, "duration_seconds": elapsed})
@@ -2171,6 +2310,9 @@ class LQIEngine:
                 "module": module_name_from_rel(rel_posix),
                 "timeout_seconds": timeout_s,
             }
+        finally:
+            if probe_dir is not None:
+                probe_dir.cleanup()
 
     def _backup_file(self, rel_posix: str, old_bytes: bytes) -> str:
         """Save a byte-exact copy of a file under .lqi-mcp-backups/<UTC stamp>/ and return its repo path."""
@@ -2630,8 +2772,8 @@ class LQIEngine:
                             "text": (
                                 f"Run a rigorous epistemic soundness audit of Lean-QuantumInfo (scope: `{scope}`):\n"
                                 "1. Call `lqi_overview` to inspect toolchain, Mathlib pin, and PhysProof 5-module closure summary.\n"
-                                f"2. Call `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only={str(pp_only).lower()})`.\n"
-                                "3. Check every `sorry`, `admit`, custom `axiom`, `sorryAx`, `native_decide`, `unsafe` declaration, `implemented_by`, `extern`, `opaque`, and kernel-bypass option.\n"
+                                f"2. Call `lqi_audit_sorrys_and_axioms(include_escapes=true, physproof_closure_only={str(pp_only).lower()})` as a fast lexical pre-check (it reads source text only).\n"
+                                "3. Check every `sorry`, `admit`, `stop`, custom `axiom`, `sorryAx`, `native_decide`, `unsafe` declaration, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass option, then confirm with Lean: `lqi_check_module(module=..., print_axioms=true)` reports each declaration's axioms, including sorry reached through other modules.\n"
                                 "4. Call `lqi_import_graph` on `QuantumInfo.Finite.Entropy.SSA` to confirm whether any custom axiom (e.g. `sandwichedRenyiEntropy_DPI_ax`) enters PhysProof's import closure.\n"
                                 "5. Report verified counts with exact file:line citations."
                             ),
@@ -2845,7 +2987,7 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
             },
             "/api/v1/audit": {
                 "get": {
-                    "summary": "Comment-aware audit of sorrys, axioms, and kernel escapes",
+                    "summary": "Comment-aware lexical scan of sorrys, axioms, and kernel escapes (pre-check, not Lean-backed)",
                     "parameters": [
                         {"name": "module", "in": "query", "schema": {"type": "string"}},
                         {"name": "include_escapes", "in": "query", "schema": {"type": "boolean"}},
@@ -3869,6 +4011,83 @@ def run_self_test(repo_root: Path) -> int:
             and [d["has_sorry"] for d in stop_info["declarations"]] == [True, False, False],
             f"{stop_hits} {stop_info['sorry_count']}",
         )
+
+    # 1b'. Lexical audit blind spots: attribute-prefixed or indented escapes, #exit,
+    # decide +native / ofReduceBool, several sorries per line, and declaration spans that
+    # stop at the next top-level command.
+    with tempfile.TemporaryDirectory(prefix="lqi_selftest_audit_") as tmp_audit:
+        audit_root = Path(tmp_audit)
+        (audit_root / "QuantumInfo").mkdir()
+        audit_file = audit_root / "QuantumInfo" / "AuditDemo.lean"
+        audit_file.write_text(
+            "@[simp] axiom ax1 : 1 = 2\n"                                   # 1
+            "  private unsafe def u1 : Nat := 0\n"                          # 2
+            "@[reducible] noncomputable opaque o1 : Nat\n"                  # 3
+            "theorem two : 1 = 1 ∧ 2 = 2 := ⟨sorry, sorry⟩\n"               # 4
+            "theorem nd : 1 = 1 := by decide +native\n"                     # 5
+            "theorem rb : True := Lean.ofReduceBool _ _ rfl ▸ trivial\n"    # 6
+            "theorem clean : 1 = 1 := rfl\n"                                # 7
+            "\n"                                                            # 8
+            "example : 2 = 2 := by sorry\n"                                 # 9
+            "#exit\n",                                                      # 10
+            encoding="utf-8",
+        )
+        ai = parse_lean_file(audit_file, audit_root)
+        cats: Dict[str, List[int]] = {}
+        for f in ai["audit_findings"]:
+            cats.setdefault(f["category"], []).append(f["line"])
+        decl_sorry = {d["name"]: d["has_sorry"] for d in ai["declarations"]}
+        ex_finding = [f for f in ai["audit_findings"] if f["line"] == 9]
+        check(
+            "lexical audit sees attribute-prefixed/indented axiom, unsafe, opaque",
+            cats.get("axiom") == [1] and cats.get("unsafe_decl") == [2] and cats.get("opaque") == [3],
+            str(cats),
+        )
+        check(
+            "lexical audit flags #exit, decide +native and ofReduceBool",
+            cats.get("exit_command") == [10] and cats.get("native_decide") == [5] and cats.get("reduce_bool") == [6],
+            str(cats),
+        )
+        check(
+            "lexical audit counts sorry occurrences, not just lines",
+            ai["sorry_count"] == 3 and ai["sorry_lines"] == 2,
+            f"count={ai['sorry_count']} lines={ai['sorry_lines']}",
+        )
+        check(
+            "declaration span stops at a trailing example",
+            decl_sorry.get("clean") is False and decl_sorry.get("two") is True
+            and bool(ex_finding) and ex_finding[0]["declaration"] is None,
+            f"{decl_sorry} {ex_finding}",
+        )
+
+    sample_axioms = (
+        "QuantumInfo/X.lean:10:0: info: 'Foo.bar' depends on axioms: [propext, sorryAx,\n"
+        " Classical.choice, Quot.sound]\n"
+        "QuantumInfo/X.lean:11:0: info: 'Foo.baz'' does not depend on any axioms\n"
+        "QuantumInfo/X.lean:12:0: info: 'Foo.dpi' depends on axioms: [propext, Foo.dpi_ax]\n"
+    )
+    pa = parse_print_axioms(sample_axioms)
+    check(
+        "parse_print_axioms reads wrapped lists and primed names",
+        pa == {
+            "Foo.bar": ["Classical.choice", "Quot.sound", "propext", "sorryAx"],
+            "Foo.baz'": [],
+            "Foo.dpi": ["Foo.dpi_ax", "propext"],
+        },
+        str(pa),
+    )
+    check(
+        "axiom_probe_names skips anonymous instances and quotes odd name parts",
+        axiom_probe_names(
+            [
+                {"kind": "theorem", "full_name": "A.b"},
+                {"kind": "instance", "full_name": "A.<anonymous>"},
+                {"kind": "theorem", "full_name": "A.1x"},
+                {"kind": "theorem", "full_name": "A.b"},
+            ]
+        )
+        == ["A.b", "A.«1x»"],
+    )
 
     # 1c. Diagnostics parsing: Lake's severity-first log (captured from `lake build` on
     # Lean v4.32.2), plain `lean` output and `lean --json` output all yield sorry warnings,

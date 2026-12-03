@@ -20,7 +20,7 @@
 - `lqi_list_modules` (read-only): List Lean modules with lines, declaration counts, sorry/axiom counts, and imports
 - `lqi_search_declarations` (read-only): Search `theorem`/`lemma`/`def`/`structure`/`class`/`instance`/`abbrev`/`axiom`/`inductive`/`opaque` by substring or regex
 - `lqi_read_module` (read-only): Read a Lean module by dot name or relative path, line range, or exact declaration body
-- `lqi_audit_sorrys_and_axioms` (read-only): Comment-aware audit of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options
+- `lqi_audit_sorrys_and_axioms` (read-only): Comment-aware lexical scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide` / `decide +native`, `ofReduceBool`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass options (a pre-check; `lqi_check_module(print_axioms=true)` asks Lean)
 - `lqi_import_graph` (read-only): Direct & transitive local dependencies, reverse dependents, cycle check, Mermaid output
 - `lqi_check_module` (runs Lean, not read-only; off under `--read-only`): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
 - `lqi_write_module` (write): Sandboxed `.lean` create/overwrite/`replace_text`/`replace_range` with `dry_run` diff preview, backup, and optional post-write Lean check

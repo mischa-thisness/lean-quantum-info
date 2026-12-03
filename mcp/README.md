@@ -96,9 +96,9 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 | `lqi_list_modules` | Yes | List Lean modules filtered by `library`, `prefix`, or `only_with_sorrys`, sorted by `module`, `lines`, `declarations`, or `sorrys` |
 | `lqi_search_declarations` | Yes | Search `theorem`, `lemma`, `def`, `irreducible_def`, `structure`, `class`, `instance`, `abbrev`, `axiom`, `inductive`, and `opaque` declarations by substring or regex with namespace, signature, docstring, and sorry flag |
 | `lqi_read_module` | Yes | Read a module by dot name (e.g. `QuantumInfo.Finite.MState`) or relative `.lean` path, sliced by line range or extracted by exact `declaration` name |
-| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive epistemic scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
+| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware **lexical** scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide` / `decide +native`, `ofReduceBool` / `trustCompiler`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass options (attribute-prefixed and indented declarations included; `sorry_count` counts occurrences, `sorry_lines` lines). It reads source text only, so it cannot see `sorry` reached through other declarations or tell whether a file compiles: use `lqi_check_module(print_axioms=true)` for Lean's own answer |
 | `lqi_import_graph` | Yes | Compute direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid `flowchart LR` rendering |
-| `lqi_check_module` | No (runs Lean) | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status). `ok` is true only if the file compiled and no declaration uses `sorry`; `extra_args` come from a fixed allowlist (no `debug.*` / `warn.*`) and set `trust_degraded` |
+| `lqi_check_module` | No (runs Lean) | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status). `ok` is true only if the file compiled and no declaration uses `sorry`; `print_axioms: true` also runs `#print axioms` on every named declaration (in a temporary copy) and reports `sorry_dependent_declarations` and `nonstandard_axioms`, including dependencies through other modules; `extra_args` come from a fixed allowlist (no `debug.*` / `warn.*`) and set `trust_degraded` |
 | `lqi_write_module` | No | Safely create, overwrite, or surgically edit (`replace_text` / `replace_range`) a `.lean` module inside the repo sandbox with `dry_run` diff preview, automatic `.lqi-mcp-backups/` backup, and optional post-write Lean check (`verify_with_lean`; the result's `ok` / `isError` then follow the check) |
 | `lqi_append_theorem_stub` | No | Append a properly typed `theorem` or `lemma` stub ending in `sorry`, backing up the file first. Rejects duplicate names, statements or binders that span lines or contain `:=`, comments, `#` commands or command keywords, and (by a heuristic screen, not a proof) obvious vacuous statements such as `True`, `True ∧ True` or `a = a` |
 | `lqi_run_build` | No | Trigger `lake build <target>` (including shortcut `target: "physproof_closure"`, which builds the `QuantumInfo.PhysProof` aggregator) with timeout, root-vs-cascade (`bad import`) error breakdown and `sorry_warnings` / `sorry_locations` parsed from Lake's log (`ok` follows the exit code; Lake summary lines are reported as `lake_meta_errors`) |
@@ -106,7 +106,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 ### 4 Live Resources (`resources/read`)
 - `lqi://overview` — Live repository summary JSON
 - `lqi://modules` — Complete module index with line/declaration/sorry/import counts
-- `lqi://sorrys` — Full comment-aware epistemic audit JSON
+- `lqi://sorrys` — Full comment-aware lexical sorry/axiom scan JSON
 - `lqi://toolchain` — `lean-toolchain`, `lakefile.lean` libraries, `lake-manifest.json` Mathlib pin, local `elan`/`lake` readiness, and secret-redacted MCP runtime config
 
 ### 3 Built-In Prompts (`prompts/get`)
@@ -151,7 +151,7 @@ curl -s -H "$AUTH" http://127.0.0.1:18438/api/v1/status
 # Search for Strong Subadditivity theorems
 curl -s -H "$AUTH" "http://127.0.0.1:18438/api/v1/declarations?query=SSA&kind=theorem"
 
-# Run a comment-aware epistemic audit of PhysProof's import closure
+# Run the lexical sorry/axiom scan of PhysProof's import closure
 curl -s -H "$AUTH" "http://127.0.0.1:18438/api/v1/audit?physproof_closure_only=true"
 
 # Preview a dry-run theorem stub without writing to disk (needs --allow-writes)
