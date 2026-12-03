@@ -107,10 +107,10 @@ python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|an
 | `lqi_read_module` | Yes | Read a module by dot name or relative path, line slice, or exact `declaration` body + docstring |
 | `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
 | `lqi_import_graph` | Yes | Direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid graph |
-| `lqi_check_module` | No (runs Lean) | Invoke `lake env lean <file>` with structured `file:line:col` diagnostics or clean toolchain availability report. Lean elaborates the lakefile and the file, which can run code; off under `--read-only` |
+| `lqi_check_module` | No (runs Lean) | Invoke `lake env lean <file>` with structured `file:line:col` diagnostics or clean toolchain availability report; `ok` requires a clean compile with no `declaration uses 'sorry'` warning. Lean elaborates the lakefile and the file, which can run code; off under `--read-only` |
 | `lqi_write_module` | No | Sandboxed create/overwrite/`replace_text`/`replace_range` on `.lean` files with `dry_run` diff preview, backup, and optional Lean verification |
 | `lqi_append_theorem_stub` | No | Append a typed `theorem`/`lemma` stub ending in `sorry`, backing up the file first. A heuristic screen rejects obvious vacuous statements (`True`, `True ∧ True`, `a = a`); it does not prove a statement is meaningful |
-| `lqi_run_build` | No | Run `lake build <target>` (including `target="physproof_closure"`) with timeout and root-vs-cascade error counts |
+| `lqi_run_build` | No | Run `lake build <target>` (including `target="physproof_closure"`) with timeout, root-vs-cascade error counts and `sorry_warnings` (parsed from Lake's `severity: file:line:col` log) |
 
 - **4 Live Resources (`resources/read`):** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain` *(secrets automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `explore-quantum-info`, `discharge-sorry`, `epistemic-audit`.

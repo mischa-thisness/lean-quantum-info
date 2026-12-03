@@ -122,7 +122,40 @@ LEAN_DIAG_RX = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|info|information):\s*(?P<message>.*)$"
 )
 SAFE_TARGET_RX = re.compile(r"^[A-Za-z0-9_.\-/: ]+$")
-SAFE_LEAN_FLAG_RX = re.compile(r"^(?:-D[A-Za-z0-9_.]+=(?:true|false|\d+)|--json|--tstack=\d+)$")
+# Lake prints diagnostics severity-first: `error: path/X.lean:12:2: message`.
+LAKE_DIAG_RX = re.compile(
+    r"^(?P<severity>error|warning|info):\s*(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s*(?P<message>.*)$"
+)
+LAKE_BAD_IMPORT_RX = re.compile(r"^error:\s*(?P<file>.+?\.lean):\s*(?P<message>bad import.*)$", re.IGNORECASE)
+# Lake summary lines that repeat a failure already reported by a real diagnostic.
+LAKE_META_LINE_RX = re.compile(
+    r"^error:\s*(?:Lean exited with code \d+|build failed|Some required (?:targets|builds) logged failures.*|\d+ jobs? failed.*)$",
+    re.IGNORECASE,
+)
+SORRY_WARNING_RX = re.compile(r"declaration uses ['`\u2018\u2019]sorry['`\u2018\u2019]")
+SAFE_LEAN_FLAG_RX = re.compile(r"^(?:--json|--tstack=\d+)$")
+LEAN_OPTION_FLAG_RX = re.compile(r"^-D(?P<name>[A-Za-z0-9_.]+)=(?P<value>true|false|\d+)$")
+# -D options lqi_check_module accepts. Everything else (debug.*, warn.*, ...) is refused,
+# because options such as debug.skipKernelTC or warn.sorry would make a check look
+# cleaner than the kernel or the source justify.
+LEAN_OPTION_POSITIVE_INT = {"maxHeartbeats", "maxRecDepth", "synthInstance.maxHeartbeats", "synthInstance.maxSize"}
+LEAN_OPTION_BOOL = {"warningAsError"}
+LEAN_OPTION_PREFIXES = ("pp.", "trace.", "linter.")
+
+
+def lean_flag_allowed(flag: str) -> bool:
+    """Whether lqi_check_module may pass this CLI flag to Lean."""
+    if SAFE_LEAN_FLAG_RX.match(flag):
+        return True
+    m = LEAN_OPTION_FLAG_RX.match(flag)
+    if not m:
+        return False
+    name, value = m.group("name"), m.group("value")
+    if name in LEAN_OPTION_POSITIVE_INT:
+        return value.isdigit() and int(value) > 0
+    if name in LEAN_OPTION_BOOL:
+        return value in ("true", "false")
+    return name.startswith(LEAN_OPTION_PREFIXES)
 VALID_LEAN_IDENT_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
 
 # Tokens that could end the stub's statement or binders and start a new Lean command
@@ -1185,39 +1218,72 @@ def inspect_toolchain_info(repo_root: Path) -> Dict[str, Any]:
 
 
 def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
+    """Parse diagnostics from `lean` (file-first), `lake build` (severity-first) or `lean --json` output.
+
+    Lake summary lines (`error: Lean exited with code 1`, `error: build failed`, ...) are
+    counted separately as `lake_meta_errors`, not as root errors. `declaration uses 'sorry'`
+    warnings are also reported as `sorry_warnings` with their locations.
+    """
     diags: List[Dict[str, Any]] = []
     root_errors = 0
     cascade_errors = 0
     warnings = 0
+    meta_errors = 0
+    sorry_locations: List[Dict[str, Any]] = []
 
-    for line in output.splitlines():
-        m = LEAN_DIAG_RX.match(line.strip())
-        if m:
-            sev = m.group("severity")
-            msg = m.group("message")
-            diags.append(
-                {
-                    "file": m.group("file"),
-                    "line": int(m.group("line")),
-                    "column": int(m.group("col")),
-                    "severity": sev,
-                    "message": msg,
-                }
-            )
-            if sev == "error":
-                if "bad import" in msg.lower():
-                    cascade_errors += 1
-                else:
-                    root_errors += 1
-            elif sev == "warning":
-                warnings += 1
-        elif line.startswith("error:"):
-            msg = line[len("error:") :].strip()
-            diags.append({"file": "", "line": 0, "column": 0, "severity": "error", "message": msg})
+    def add(file: str, line_no: int, col: int, sev: str, msg: str) -> None:
+        nonlocal root_errors, cascade_errors, warnings
+        sev = "info" if sev == "information" else sev
+        diags.append({"file": file, "line": line_no, "column": col, "severity": sev, "message": msg})
+        if sev == "error":
             if "bad import" in msg.lower():
                 cascade_errors += 1
             else:
                 root_errors += 1
+        elif sev == "warning":
+            warnings += 1
+            if SORRY_WARNING_RX.search(msg):
+                sorry_locations.append({"file": file, "line": line_no, "column": col})
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("{") and '"severity"' in line:
+            try:
+                j = json.loads(line)
+            except ValueError:
+                j = None
+            if isinstance(j, dict) and isinstance(j.get("severity"), str):
+                pos = j.get("pos") if isinstance(j.get("pos"), dict) else {}
+                data = j.get("data")
+                add(
+                    str(j.get("fileName", "") or ""),
+                    int(pos.get("line", 0) or 0),
+                    int(pos.get("column", 0) or 0),
+                    j["severity"],
+                    data if isinstance(data, str) else json.dumps(data),
+                )
+                continue
+        m = LAKE_DIAG_RX.match(line)
+        if m:
+            add(m.group("file"), int(m.group("line")), int(m.group("col")), m.group("severity"), m.group("message"))
+            continue
+        m = LEAN_DIAG_RX.match(line)
+        if m:
+            add(m.group("file"), int(m.group("line")), int(m.group("col")), m.group("severity"), m.group("message"))
+            continue
+        if LAKE_META_LINE_RX.match(line):
+            meta_errors += 1
+            continue
+        m = LAKE_BAD_IMPORT_RX.match(line)
+        if m:
+            add(m.group("file"), 0, 0, "error", m.group("message"))
+            continue
+        if line.startswith("error:"):
+            add("", 0, 0, "error", line[len("error:") :].strip())
+        elif line.startswith("warning:"):
+            add("", 0, 0, "warning", line[len("warning:") :].strip())
 
     return {
         "diagnostics": diags[:200],
@@ -1225,6 +1291,9 @@ def parse_lean_diagnostics(output: str) -> Dict[str, Any]:
         "root_errors": root_errors,
         "cascade_bad_import_errors": cascade_errors,
         "warnings": warnings,
+        "sorry_warnings": len(sorry_locations),
+        "sorry_locations": sorry_locations[:200],
+        "lake_meta_errors": meta_errors,
     }
 
 
@@ -1384,11 +1453,11 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_check_module",
         "Type-Check Lean Module with Lake",
-        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status. Not read-only: Lean elaborates the lakefile and the file, which can run code (#eval, IO), and force_run can make Lake download packages. Disabled by --read-only / agent_allow_exec=false.",
+        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status. ok is true only if the file compiled and no declaration uses sorry (compiled, sorry_free and sorry_locations give the details). Not read-only: Lean elaborates the lakefile and the file, which can run code (#eval, IO), and force_run can make Lake download packages. Disabled by --read-only / agent_allow_exec=false.",
         {
             "module": {"type": "string", "description": "Lean module name or relative .lean path."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 600, "default": 120},
-            "extra_args": {"type": "array", "items": {"type": "string"}, "description": "Optional safe Lean CLI flags (e.g. ['-DwarningAsError=false'])."},
+            "extra_args": {"type": "array", "items": {"type": "string"}, "description": "Optional Lean CLI flags from a fixed allowlist: --json, --tstack=<n>, -DmaxHeartbeats=<n>0>, -DmaxRecDepth=<n>0>, -DsynthInstance.maxHeartbeats=<n>0>, -DsynthInstance.maxSize=<n>0>, -DwarningAsError=<bool>, -Dpp.*, -Dtrace.*, -Dlinter.*. debug.* and warn.* options are refused. Any extra flag sets trust_degraded=true in the result."},
             "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake even if .lake/packages cache is missing."},
         },
         required=["module"],
@@ -1411,7 +1480,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "end_line": {"type": "integer", "minimum": 1, "description": "1-indexed inclusive end line for mode='replace_range'."},
             "dry_run": {"type": "boolean", "default": False, "description": "Compute unified diff preview without modifying disk."},
             "create_backup": {"type": "boolean", "default": True, "description": "Deprecated and ignored: a timestamped backup is always saved inside .lqi-mcp-backups/ before an existing file is changed."},
-            "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing."},
+            "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing. The result's ok (and isError) then reflect the check: ok is true only if Lean ran, the file compiled and no declaration uses sorry; the file is written either way."},
         },
         required=["path"],
         read_only=False,
@@ -1442,7 +1511,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_run_build",
         "Run Lake Build Target",
-        "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, and clean toolchain checks. Runs Lake and Lean (code execution); force_run can make Lake download packages. Needs both agent_allow_writes and agent_allow_exec.",
+        "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, `declaration uses sorry` warning counts (sorry_warnings, sorry_free; ok reflects the exit code only), and clean toolchain checks. Runs Lake and Lean (code execution); force_run can make Lake download packages. Needs both agent_allow_writes and agent_allow_exec.",
         {
             "target": {"type": "string", "description": "Optional Lake build target (e.g. 'QuantumInfo.Finite.Entropy.SSA' or 'physproof_closure'; empty builds default target)."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
@@ -2020,8 +2089,14 @@ class LQIEngine:
         if isinstance(extra_args_raw, list):
             for flag in extra_args_raw:
                 fs = str(flag).strip()
-                if not SAFE_LEAN_FLAG_RX.match(fs):
-                    return False, {"ok": False, "error": "disallowed_lean_flag", "flag": fs}
+                if not lean_flag_allowed(fs):
+                    return False, {
+                        "ok": False,
+                        "error": "disallowed_lean_flag",
+                        "flag": fs,
+                        "hint": "Allowed: --json, --tstack=<n>, -DmaxHeartbeats=<n>0>, -DmaxRecDepth=<n>0>, "
+                        "-DsynthInstance.maxHeartbeats/maxSize=<n>0>, -DwarningAsError=<bool>, -Dpp.*, -Dtrace.*, -Dlinter.*.",
+                    }
                 extra_args.append(fs)
 
         tc = inspect_toolchain_info(self.repo_root)
@@ -2060,23 +2135,34 @@ class LQIEngine:
             elapsed = round(time.monotonic() - t0, 3)
             combined = (proc.stdout + "\n" + proc.stderr).strip()
             diag = parse_lean_diagnostics(combined)
+            compiled = proc.returncode == 0 and diag["root_errors"] == 0 and diag["cascade_bad_import_errors"] == 0
+            sorry_free = diag["sorry_warnings"] == 0
+            # Lean exits 0 for a file full of sorry (it only warns), so `ok` also requires
+            # that no declaration uses sorry. `compiled` keeps the bare compile result.
+            ok = compiled and sorry_free
             payload = {
-                "ok": proc.returncode == 0,
+                "ok": ok,
                 "checked": True,
+                "compiled": compiled,
+                "sorry_free": sorry_free,
                 "toolchain_available": True,
                 "module": module_name_from_rel(rel_posix),
                 "path": rel_posix,
                 "command": cmd,
+                "extra_args": extra_args,
+                "trust_degraded": bool(extra_args),
                 "exit_code": proc.returncode,
                 "duration_seconds": elapsed,
                 "diagnostics": diag["diagnostics"],
                 "root_errors": diag["root_errors"],
                 "cascade_bad_import_errors": diag["cascade_bad_import_errors"],
                 "warnings": diag["warnings"],
+                "sorry_warnings": diag["sorry_warnings"],
+                "sorry_locations": diag["sorry_locations"],
                 "output_tail": combined[-4000:],
             }
             self.events.publish("check_finished", {"module": payload["module"], "exit_code": proc.returncode, "duration_seconds": elapsed})
-            return proc.returncode == 0, payload
+            return ok, payload
         except subprocess.TimeoutExpired:
             return False, {
                 "ok": False,
@@ -2188,6 +2274,7 @@ class LQIEngine:
 
         payload: Dict[str, Any] = {
             "ok": True,
+            "written": not dry_run,
             "path": rel_posix,
             "module": module_name_from_rel(rel_posix),
             "mode": mode,
@@ -2202,8 +2289,15 @@ class LQIEngine:
         }
 
         if verify_lean and not dry_run:
-            _, chk = self.tool_check_module({"module": rel_posix})
+            chk_ok, chk = self.tool_check_module({"module": rel_posix})
             payload["lean_check"] = chk
+            # The caller asked for a verified edit: report failure (isError) unless Lean
+            # actually checked the file, it compiled and no declaration uses sorry. The
+            # write itself has happened either way (`written`, `backup_path`).
+            verified = bool(chk_ok and chk.get("checked") and chk.get("ok"))
+            payload["verified"] = verified
+            payload["ok"] = verified
+            return verified, payload
 
         return True, payload
 
@@ -2412,7 +2506,11 @@ class LQIEngine:
                 "duration_seconds": elapsed,
                 "root_errors": diag["root_errors"],
                 "cascade_bad_import_errors": diag["cascade_bad_import_errors"],
+                "lake_meta_errors": diag["lake_meta_errors"],
                 "warnings": diag["warnings"],
+                "sorry_warnings": diag["sorry_warnings"],
+                "sorry_locations": diag["sorry_locations"],
+                "sorry_free": diag["sorry_warnings"] == 0,
                 "diagnostics": diag["diagnostics"],
                 "output_tail": combined[-6000:],
             }
@@ -3772,6 +3870,56 @@ def run_self_test(repo_root: Path) -> int:
             f"{stop_hits} {stop_info['sorry_count']}",
         )
 
+    # 1c. Diagnostics parsing: Lake's severity-first log (captured from `lake build` on
+    # Lean v4.32.2), plain `lean` output and `lean --json` output all yield sorry warnings,
+    # and Lake's summary lines are not counted as root errors.
+    lake_log = "\n".join(
+        [
+            "\u26a0 [301/8699] Replayed QuantumInfo.ForMathlib.Unitary",
+            "warning: QuantumInfo/ForMathlib/Unitary.lean:73:4: declaration uses `sorry`",
+            "warning: QuantumInfo/ForMathlib/Misc.lean:146:8: This simp argument is unused:",
+            "  simp only [foo]",
+            "\u2716 [8707/8720] Building QuantumInfo.Finite.POVM (13s)",
+            "trace: .> LEAN_PATH=/placeholder/lib lean /placeholder/QuantumInfo/Finite/POVM.lean --json",
+            "error: QuantumInfo/Finite/POVM.lean:71:13: Tactic `unfold` failed to unfold `Function.comp` in",
+            "  @LT.lt EReal _ y x",
+            "error: Lean exited with code 1",
+            "error: ././QuantumInfo/Finite/Ensemble.lean: bad import 'QuantumInfo.Finite.POVM'",
+            "Some required targets logged failures:",
+            "- QuantumInfo.Finite.POVM",
+            "error: build failed",
+        ]
+    )
+    lk = parse_lean_diagnostics(lake_log)
+    check(
+        "parse_lean_diagnostics reads Lake's severity-first log",
+        lk["root_errors"] == 1 and lk["cascade_bad_import_errors"] == 1 and lk["lake_meta_errors"] == 2
+        and lk["warnings"] == 2 and lk["sorry_warnings"] == 1
+        and lk["sorry_locations"] == [{"file": "QuantumInfo/ForMathlib/Unitary.lean", "line": 73, "column": 4}]
+        and any(d["file"] == "QuantumInfo/Finite/POVM.lean" and d["line"] == 71 for d in lk["diagnostics"]),
+        json.dumps({k: lk[k] for k in ("root_errors", "cascade_bad_import_errors", "lake_meta_errors", "warnings", "sorry_warnings")}),
+    )
+    plain = parse_lean_diagnostics(
+        "QuantumInfo/Demo.lean:5:8: warning: declaration uses 'sorry'\n"
+        "C:\\placeholder\\QuantumInfo\\Demo.lean:9:2: error: unknown identifier 'x'\n"
+        '{"severity":"warning","pos":{"line":12,"column":6},"fileName":"QuantumInfo/Demo.lean","data":"declaration uses `sorry`"}'
+    )
+    check(
+        "parse_lean_diagnostics reads lean and lean --json output",
+        plain["root_errors"] == 1 and plain["sorry_warnings"] == 2
+        and [d["line"] for d in plain["sorry_locations"]] == [5, 12]
+        and plain["diagnostics"][1]["line"] == 9,
+        json.dumps(plain)[:400],
+    )
+    check(
+        "lqi_check_module flag allowlist refuses kernel/sorry escapes",
+        all(lean_flag_allowed(f) for f in ("--json", "--tstack=100000", "-DmaxHeartbeats=400000", "-Dpp.all=true", "-Dtrace.Meta.synthInstance=true", "-DwarningAsError=false"))
+        and not any(
+            lean_flag_allowed(f)
+            for f in ("-Ddebug.skipKernelTC=true", "-Dwarn.sorry=false", "-DmaxHeartbeats=0", "-DmaxRecDepth=0", "-Dbackward.foo=true", "-o", "--run", "-DwarningAsError=1")
+        ),
+    )
+
     # 2. Isolated temp workspace copy for WRITE, STUB, SANDBOX, BUILD, and LIVE HTTP/SSE/AUTH tests
     with tempfile.TemporaryDirectory(prefix="lqi_selftest_ws_") as tmp_ws:
         ws = Path(tmp_ws)
@@ -3957,6 +4105,49 @@ def run_self_test(repo_root: Path) -> int:
             utf8_out.stdout == "ℝ ρ ⊗ �",
             repr(utf8_out.stdout),
         )
+
+        # verify_with_lean: the tool's ok/isError follow the Lean check, not just the write.
+        verify_ok, verify_res = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Verify.lean", "mode": "create", "content": "theorem v1 : 1 + 1 = 2 := rfl\n", "verify_with_lean": True},
+        )
+        check(
+            "verify_with_lean reports failure when Lean could not check the file",
+            (not verify_ok) and verify_res.get("ok") is False and verify_res.get("verified") is False
+            and verify_res.get("written") is True and (ws / "QuantumInfo" / "Verify.lean").exists()
+            and verify_res.get("lean_check", {}).get("checked") is False,
+            str({k: verify_res.get(k) for k in ("ok", "verified", "written")}),
+        )
+        fake_results = {
+            "failed": (False, {"ok": False, "checked": True, "compiled": False, "root_errors": 1}),
+            "sorry": (False, {"ok": False, "checked": True, "compiled": True, "sorry_free": False, "sorry_warnings": 1}),
+            "clean": (True, {"ok": True, "checked": True, "compiled": True, "sorry_free": True}),
+        }
+        for case, fake in fake_results.items():
+            ws_engine.tool_check_module = lambda _args, _fake=fake: _fake  # type: ignore[method-assign]
+            v_ok, v_res = ws_engine.execute_tool(
+                "lqi_write_module",
+                {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": f"-- {case}\n", "verify_with_lean": True},
+            )
+            check(
+                f"verify_with_lean top-level ok follows the check ({case})",
+                v_ok == fake[0] and v_res.get("ok") is fake[0] and v_res.get("verified") is fake[0]
+                and v_res.get("written") is True,
+                str({k: v_res.get(k) for k in ("ok", "verified", "written")}),
+            )
+            rpc = ws_engine.handle_rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "lqi_write_module",
+                        "arguments": {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": f"-- {case} 2\n", "verify_with_lean": True},
+                    },
+                }
+            )
+            check(f"verify_with_lean sets isError on tools/call ({case})", bool(rpc) and rpc["result"]["isError"] is (not fake[0]))
+        del ws_engine.tool_check_module
 
         # Build tool returns structured status gracefully
         ok_bd, res_bd = ws_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Demo"})
