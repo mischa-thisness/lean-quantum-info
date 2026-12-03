@@ -7,7 +7,7 @@
 # Quantum Information in Lean (`lean-quantum-info`)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/lean-quantum-info?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info/releases)
-[![CI](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml)
+[![CI: Lean build, axiom guards, MCP tests](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux-222222?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
@@ -170,6 +170,8 @@ lake build
 lake build QuantumInfoTest
 ```
 
+**What CI checks.** The `lean` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) installs the pinned toolchain, fetches the prebuilt Mathlib oleans (`lake exe cache get`) and builds `QuantumInfo.PhysProof`, the default targets (`QuantumInfo` and the `QuantumInfoTest` axiom guards and closure sorry list) and `ClassicalInfo`; any compile error or changed `#print axioms` output fails it. `StatMech` and `QuantumInfo.Experimental` do not compile yet: CI builds them for information only (allowed to fail) and reports their error counts in the job summary. The job runs when a `.lean` file, `lakefile.lean`, `lean-toolchain`, `lake-manifest.json` or the workflow changes; docs-only changes run only the hygiene checks.
+
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)
 
 Requires Python 3.9+ (does not require Lean installed for read/search/audit/graph/write tools). The commands below use `python3` (macOS/Linux); on Windows run them with `python` or `py -3`. CI runs the self-test, `--print-config` and HTTP smoke test on Linux, Windows and macOS.
@@ -190,6 +192,8 @@ python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 <p align="center">
   <img src="docs/assets/architecture.png" alt="Lean QuantumInfo Architecture & Signal Flow" width="100%" />
 </p>
+
+*The "CI Verified" label in this image means the `lean` CI job described in [What CI checks](#build-the-physproof-closure-lean-v4322): it builds the PhysProof closure, the default targets and `ClassicalInfo` on the pinned toolchain. `StatMech` and `QuantumInfo.Experimental` are not verified.*
 <!-- sovereign-studio:arch:end -->
 
 ---

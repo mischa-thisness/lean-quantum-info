@@ -1,3 +1,23 @@
+# CI for this repository.
+#
+#   changes   decides which of the jobs below this push or pull request needs.
+#   hygiene   always: repository integrity, zero-PII scan and the axiom-guard
+#             source checks (no Lean, a few seconds).
+#   mcp       the MCP server's syntax check, self-test, --print-config and HTTP
+#             smoke test on Linux, Windows and macOS. Skipped unless mcp/, a .lean
+#             file, the pinned toolchain files, the closure sorry list or this
+#             workflow changed.
+#   lean      installs the pinned toolchain, fetches the prebuilt Mathlib oleans
+#             and builds QuantumInfo.PhysProof, the default targets (QuantumInfo
+#             and the QuantumInfoTest axiom guards) and ClassicalInfo. StatMech and
+#             QuantumInfo.Experimental are built for information only. Skipped
+#             unless a .lean file, the pinned toolchain files or this workflow
+#             changed.
+#
+# A job that `changes` skips reports "skipped", which a required status check
+# accepts, so the lean job can be required without blocking docs-only PRs.
+# Actions are pinned by commit SHA (tag in the trailing comment). The token is
+# read-only and no secrets are used.
 name: CI
 
 on:
@@ -5,25 +25,173 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # An explicit bash shell runs with `-eo pipefail` on every OS (Git Bash on
+    # Windows), so the same scripts run everywhere.
+    shell: bash
+
 jobs:
-  mcp-and-repo-checks:
-    name: MCP Self-Test, HTTP Smoke, Integrity & Hygiene (${{ matrix.os }}, Python ${{ matrix.python-version }})
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lean: ${{ steps.diff.outputs.lean }}
+      mcp: ${{ steps.diff.outputs.mcp }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT_NAME" = push ] && [ -n "${PUSH_BEFORE//0/}" ]; then
+            base="$PUSH_BEFORE"
+          fi
+          # No usable base (manual run, new branch, force push): run every job.
+          if [ -z "$base" ] || ! files=$(git diff --name-only "$base" HEAD); then
+            echo "No diff base; running every job."
+            { echo "lean=true"; echo "mcp=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$files"
+          workflow='^\.github/workflows/'
+          toolchain='^(lean-toolchain|lake-manifest\.json|lakefile\.(lean|toml))$'
+          lean=false
+          mcp=false
+          if grep -qE "\.lean$|$toolchain|$workflow" <<<"$files"; then lean=true; fi
+          # The self-test reads the .lean sources and the closure sorry list too.
+          if grep -qE "^mcp/|\.lean$|^physproof-closure-sorrys\.json$|$toolchain|$workflow" <<<"$files"; then mcp=true; fi
+          echo "lean=$lean mcp=$mcp"
+          { echo "lean=$lean"; echo "mcp=$mcp"; } >> "$GITHUB_OUTPUT"
+
+  hygiene:
+    name: Integrity, Hygiene & Axiom-Guard Sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      - name: Lean repository integrity & zero-PII hygiene scan
+        run: |
+          python - <<'PY'
+          import json, pathlib, re, sys
+
+          root = pathlib.Path(".")
+          assert (root / "lean-toolchain").read_text(encoding="utf-8").strip() == "leanprover/lean4:v4.32.2"
+          assert (root / "lakefile.lean").exists()
+          manifest = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+          assert manifest.get("name") == "quantumInfo"
+          assert "Alex Meiburg" in (root / "LICENSE").read_text(encoding="utf-8")
+
+          # Check zero hardcoded user home paths or secret token patterns in tracked files
+          patterns = [
+              ("hardcoded_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+\\)")),
+              ("secret_token_prefix", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|ops_[A-Za-z0-9]{20,})\b")),
+              ("tailscale_ts_net", re.compile(r"\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b", re.I)),
+          ]
+          leaks = []
+          for p in sorted(root.rglob("*")):
+              if ".git" in p.parts or ".lake" in p.parts or "__pycache__" in p.parts or not p.is_file() or p.name == ".DS_Store":
+                  continue
+              if p.as_posix() == ".github/workflows/ci.yml":
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="replace")
+              for label, rx in patterns:
+                  for m in rx.finditer(txt):
+                      leaks.append(f"{label}: {p.as_posix()} -> {m.group(0)}")
+          if leaks:
+              print("PII/Secret check FAILED:")
+              for lk in leaks:
+                  print(" ", lk)
+              sys.exit(1)
+
+          # `#print axioms` guards must never accept sorryAx: an expected-output
+          # docstring that lists it lets any new sorry in the cone pass silently.
+          weak_guards = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and "sorryAx" in p.read_text(encoding="utf-8", errors="replace")
+          ]
+          if weak_guards:
+              print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
+              sys.exit(1)
+
+          # A guard that drops its messages, or no guard at all, checks nothing either.
+          drop_rx = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b[^)]*\)\s*in\s*(?:set_option\s+\S+\s+\S+\s+in\s*)*#print\s+axioms")
+          dropped = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and drop_rx.search(p.read_text(encoding="utf-8", errors="replace"))
+          ]
+          # The public SSA results; QuantumInfoTest/Axioms.lean pins each one.
+          ssa_results = [
+              "Sᵥₙ_wm", "Sᵥₙ_strong_subadditivity", "Sᵥₙ_subadditivity",
+              "Sᵥₙ_pure_tripartite_triangle", "Sᵥₙ_triangle_ineq_one_way",
+              "Sᵥₙ_triangle_subaddivity", "Sᵥₙ_weak_monotonicity",
+              "qConditionalEnt_strong_subadditivity", "qMutualInfo_strong_subadditivity",
+              "qcmi_nonneg", "qcmi_le_2_log_dim", "qcmi_le_2_log_dim'",
+          ]
+          required_guards = [
+              ("QuantumInfo/Finite/Entropy/DPI.lean", "sandwichedRenyiEntropy_DPI_ax"),
+              ("QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean", "limit_hypotesting_eq_limit_rel_entropy"),
+          ] + [("QuantumInfoTest/Axioms.lean", name) for name in ssa_results]
+          missing = [
+              f"{f} ({name})"
+              for f, name in required_guards
+              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"(?![\w'])",
+                               (root / f).read_text(encoding="utf-8", errors="replace"))
+          ]
+          # The pinned list of closure declarations that depend on a sorry must stay guarded.
+          if not re.search(r"#guard_msgs\s+in\s*#closure_nonstandard_axioms",
+                           (root / "QuantumInfoTest/ClosureSorries.lean").read_text(encoding="utf-8", errors="replace")):
+              missing.append("QuantumInfoTest/ClosureSorries.lean (#closure_nonstandard_axioms)")
+          if dropped or missing:
+              print("Axiom guard check FAILED: drop in", dropped, "missing", missing)
+              sys.exit(1)
+          print("Integrity & hygiene checks PASSED")
+          PY
+
+  mcp:
+    name: MCP Self-Test & HTTP Smoke (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.mcp == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         # The README advertises macOS, Windows and Linux: test the MCP server on all three.
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.13"]
-    defaults:
-      run:
-        # Git Bash on Windows, so the same scripts run everywhere. Call `python`:
-        # setup-python provides that name on every OS.
-        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -138,82 +306,108 @@ jobs:
               proc.wait(timeout=5)
           PY
 
-      - name: Lean repository integrity & zero-PII hygiene scan
+  lean:
+    name: Lean Build & Axiom Guards
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-24.04
+    # A cold build (no .lake/build cache) of the default targets takes about an
+    # hour on a hosted runner. The cache below is saved even when the job fails
+    # or times out, so the next run resumes; the limit also stops a heartbeat
+    # regression in a `maxHeartbeats 0` proof from holding a runner for 6 hours.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Restore .lake/build
+        id: lake-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          # Exact hit only when the toolchain, the dependencies and every Lean
+          # source are unchanged; otherwise resume from the newest build for the
+          # same toolchain and dependencies and let Lake rebuild what changed.
+          key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('**/*.lean') }}
+          restore-keys: |
+            lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
+
+      - name: Install elan and the pinned Lean toolchain
+        uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64 # v1.7.0
+        with:
+          # Only install the toolchain here; every build step below is explicit.
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: false
+
+      - name: Fetch Mathlib and its prebuilt oleans
+        run: lake exe cache get
+
+      - name: Build the PhysProof closure
         run: |
-          python - <<'PY'
-          import json, pathlib, re, sys
+          echo "| Target | Wall time |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          start=$SECONDS
+          lake build QuantumInfo.PhysProof
+          echo "| \`QuantumInfo.PhysProof\` | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
 
-          root = pathlib.Path(".")
-          assert (root / "lean-toolchain").read_text(encoding="utf-8").strip() == "leanprover/lean4:v4.32.2"
-          assert (root / "lakefile.lean").exists()
-          manifest = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
-          assert manifest.get("name") == "quantumInfo"
-          assert "Alex Meiburg" in (root / "LICENSE").read_text(encoding="utf-8")
+      - name: Build the default targets (QuantumInfo, QuantumInfoTest axiom guards)
+        run: |
+          start=$SECONDS
+          lake build
+          echo "| default (\`QuantumInfo\`, \`QuantumInfoTest\`) | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
 
-          # Check zero hardcoded user home paths or secret token patterns in tracked files
-          patterns = [
-              ("hardcoded_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|C:\\Users\\[A-Za-z0-9._-]+\\)")),
-              ("secret_token_prefix", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|ops_[A-Za-z0-9]{20,})\b")),
-              ("tailscale_ts_net", re.compile(r"\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b", re.I)),
-          ]
-          leaks = []
-          for p in sorted(root.rglob("*")):
-              if ".git" in p.parts or ".lake" in p.parts or "__pycache__" in p.parts or not p.is_file() or p.name == ".DS_Store":
-                  continue
-              if p.as_posix() == ".github/workflows/ci.yml":
-                  continue
-              txt = p.read_text(encoding="utf-8", errors="replace")
-              for label, rx in patterns:
-                  for m in rx.finditer(txt):
-                      leaks.append(f"{label}: {p.as_posix()} -> {m.group(0)}")
-          if leaks:
-              print("PII/Secret check FAILED:")
-              for lk in leaks:
-                  print(" ", lk)
-              sys.exit(1)
+      - name: Build ClassicalInfo
+        run: |
+          start=$SECONDS
+          lake build ClassicalInfo
+          echo "| \`ClassicalInfo\` | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
 
-          # `#print axioms` guards must never accept sorryAx: an expected-output
-          # docstring that lists it lets any new sorry in the cone pass silently.
-          weak_guards = [
-              p.as_posix()
-              for p in sorted(root.rglob("*.lean"))
-              if ".lake" not in p.parts and "sorryAx" in p.read_text(encoding="utf-8", errors="replace")
-          ]
-          if weak_guards:
-              print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
-              sys.exit(1)
+      # StatMech and QuantumInfo.Experimental do not compile on the pinned
+      # toolchain yet. Build them so regressions (or repairs) stay visible, but
+      # do not fail the job. Root errors are split from `bad import` cascade
+      # errors as in LEAN-4.31-MIGRATION.md.
+      - name: Known-broken modules (informational, allowed to fail)
+        continue-on-error: true
+        run: |
+          set +e
+          start=$SECONDS
+          lake build StatMech QuantumInfo.Experimental 2>&1 | tee "$RUNNER_TEMP/known-broken.log"
+          status=${PIPESTATUS[0]}
+          log="$RUNNER_TEMP/known-broken.log"
+          root=$(grep "^error: " "$log" | grep -v "bad import" | grep -cE "^error: [^ ]+\.lean:")
+          cascade=$(grep "^error: " "$log" | grep -c "bad import")
+          {
+            echo "| \`StatMech\`, \`QuantumInfo.Experimental\` (informational) | $((SECONDS - start)) s |"
+            echo
+            echo "Known-broken modules: exit status $status, $root root error diagnostics, $cascade \`bad import\` cascade errors."
+            if grep -q "^Some required targets logged failures:" "$log"; then
+              echo
+              echo "Failing modules:"
+              sed -n '/^Some required targets logged failures:/,/^error: build failed/p' "$log" | grep '^- '
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
-          # A guard that drops its messages, or no guard at all, checks nothing either.
-          drop_rx = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b[^)]*\)\s*in\s*(?:set_option\s+\S+\s+\S+\s+in\s*)*#print\s+axioms")
-          dropped = [
-              p.as_posix()
-              for p in sorted(root.rglob("*.lean"))
-              if ".lake" not in p.parts and drop_rx.search(p.read_text(encoding="utf-8", errors="replace"))
-          ]
-          # The public SSA results; QuantumInfoTest/Axioms.lean pins each one.
-          ssa_results = [
-              "Sᵥₙ_wm", "Sᵥₙ_strong_subadditivity", "Sᵥₙ_subadditivity",
-              "Sᵥₙ_pure_tripartite_triangle", "Sᵥₙ_triangle_ineq_one_way",
-              "Sᵥₙ_triangle_subaddivity", "Sᵥₙ_weak_monotonicity",
-              "qConditionalEnt_strong_subadditivity", "qMutualInfo_strong_subadditivity",
-              "qcmi_nonneg", "qcmi_le_2_log_dim", "qcmi_le_2_log_dim'",
-          ]
-          required_guards = [
-              ("QuantumInfo/Finite/Entropy/DPI.lean", "sandwichedRenyiEntropy_DPI_ax"),
-              ("QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean", "limit_hypotesting_eq_limit_rel_entropy"),
-          ] + [("QuantumInfoTest/Axioms.lean", name) for name in ssa_results]
-          missing = [
-              f"{f} ({name})"
-              for f, name in required_guards
-              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"(?![\w'])",
-                               (root / f).read_text(encoding="utf-8", errors="replace"))
-          ]
-          # The pinned list of closure declarations that depend on a sorry must stay guarded.
-          if not re.search(r"#guard_msgs\s+in\s*#closure_nonstandard_axioms",
-                           (root / "QuantumInfoTest/ClosureSorries.lean").read_text(encoding="utf-8", errors="replace")):
-              missing.append("QuantumInfoTest/ClosureSorries.lean (#closure_nonstandard_axioms)")
-          if dropped or missing:
-              print("Axiom guard check FAILED: drop in", dropped, "missing", missing)
-              sys.exit(1)
-          print("Integrity & hygiene checks PASSED")
-          PY
+      # The exact key is written only by a green build, so an exact hit means
+      # "this source tree already built". A failed, cancelled or timed-out run
+      # saves its progress under a run-specific key that only the prefix
+      # restore-key matches, so the next run resumes from it.
+      - name: Save .lake/build
+        if: success() && steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
+
+      - name: Save partial .lake/build
+        if: (failure() || cancelled()) && steps.lake-cache.outcome == 'success'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}

@@ -43,6 +43,8 @@ python3 -m py_compile mcp/lean_quantum_info_mcp.py
 python3 mcp/lean_quantum_info_mcp.py --self-test
 ```
 
+CI's `lean` job builds `QuantumInfo.PhysProof`, the default targets (including the `QuantumInfoTest` axiom guards) and `ClassicalInfo` for every pull request that touches a `.lean` file or the toolchain pins; `StatMech` and `QuantumInfo.Experimental` are built for information only. Run `lake build` and `lake build ClassicalInfo` locally before you push a Lean change.
+
 ### 4. Privacy & Hygiene
 - Never commit personal hostnames, private LAN/Tailscale IPs, device serials, email addresses, API tokens, or hardcoded user home directory paths.
 - Line endings are LF everywhere (`.gitattributes` sets `* text=auto eol=lf`). A Windows clone made before that file existed may still have CRLF working files; git normalises them on commit, so this is harmless. To refresh them to LF, commit or stash your work first and then run `git rm --cached -r -q . && git reset --hard`.
