@@ -117,6 +117,13 @@ AUDITED_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")
 AUDIT_LOG_REL = ".lqi-mcp-backups/audit.jsonl"
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
+# Directories no tool may read or write through the path sandbox (compared case-insensitively).
+PROTECTED_DIRS = (".git", ".lake", ".lqi-mcp-backups")
+# Windows device names: "CON.lean" or "nul" opens a device, not a file.
+WINDOWS_RESERVED_NAMES = frozenset(
+    ["con", "prn", "aux", "nul", "conin$", "conout$"] + [f"{d}{i}" for d in ("com", "lpt") for i in range(1, 10)]
+)
+
 TOP_LIBRARIES = ("QuantumInfo", "ClassicalInfo", "StatMech")
 
 DECL_KINDS = (
@@ -815,7 +822,12 @@ def resolve_repo_path(
     if any(p.startswith("-") for p in parts):
         # The path is passed to `lake env lean` as an argument; '-x' would be read as an option.
         return None, None, "invalid_path_characters"
-    if any(p.lower() in (".git", ".lake", ".lqi-mcp-backups") for p in parts):
+    if any(p.endswith((".", " ")) for p in parts):
+        # Win32 drops a trailing '.' or ' ' from each segment, so ".lake." would name ".lake".
+        return None, None, "invalid_path_segment"
+    if any(p.split(".", 1)[0].lower() in WINDOWS_RESERVED_NAMES for p in parts):
+        return None, None, "invalid_path_segment"
+    if any(p.lower() in PROTECTED_DIRS for p in parts):
         return None, None, "protected_directory_forbidden"
 
     rel_posix = "/".join(parts)
@@ -838,6 +850,14 @@ def resolve_repo_path(
     resolved_target = candidate.resolve(strict=False)
     if not _is_relative_to(resolved_target, root_resolved):
         return None, None, "path_escape_forbidden"
+
+    # Check the protections again on the path the OS will actually open: name
+    # normalisation, 8.3 short names or an in-repo symlink can all lead into .lake/.git.
+    resolved_rel = resolved_target.relative_to(root_resolved)
+    if any(p.lower() in PROTECTED_DIRS for p in resolved_rel.parts):
+        return None, None, "protected_directory_forbidden"
+    if for_write and resolved_rel.as_posix().lower() in PROTECTED_WRITE_FILES:
+        return None, None, "protected_file_forbidden"
 
     return resolved_target, rel_posix, None
 
@@ -4803,6 +4823,38 @@ def run_self_test(repo_root: Path) -> int:
             all(SAFE_TARGET_TOKEN_RX.match(t) for t in ("QuantumInfo", "QuantumInfo.Finite.Entropy.SSA", "+QuantumInfo.Demo", "QuantumInfo:olean", "ClassicalInfo.Prob'"))
             and not any(SAFE_TARGET_TOKEN_RX.match(t) for t in ("-U", "--update", "a..b", ".a", "a/b", "a:-x", "")),
         )
+        check(
+            "trailing-dot/space segments and Windows device names are refused",
+            all(
+                resolve_repo_path(ws, ref, for_write=True)[2] == "invalid_path_segment"
+                for ref in (
+                    ".lake./packages/mathlib/Mathlib/Order/Basic.lean",
+                    ".git./hooks/x.lean",
+                    "QuantumInfo./Demo.lean",
+                    "QuantumInfo /Demo.lean",
+                    "QuantumInfo/Demo.lean.",
+                    "QuantumInfo/CON.lean",
+                    "QuantumInfo/nul.lean",
+                    "QuantumInfo/Com1.x.lean",
+                )
+            ),
+            str([resolve_repo_path(ws, r, for_write=True)[2] for r in (".lake./packages/x.lean", "QuantumInfo/CON.lean")]),
+        )
+        (ws / ".lake" / "packages").mkdir(parents=True, exist_ok=True)
+        try:
+            (ws / "deps").symlink_to(ws / ".lake", target_is_directory=True)
+            have_link = True
+        except (OSError, NotImplementedError):
+            have_link = False  # Windows without symlink privilege: covered by the segment checks above
+        if have_link:
+            ok_ln, res_ln = ws_engine.execute_tool("lqi_write_module", {"path": "deps/packages/Evil.lean", "mode": "create", "content": "-- x\n"})
+            check(
+                "an in-repo symlink into .lake is refused after resolution",
+                (not ok_ln) and res_ln.get("error") == "protected_directory_forbidden" and not (ws / ".lake" / "packages" / "Evil.lean").exists(),
+                str(res_ln),
+            )
+            (ws / "deps").unlink()
+        shutil.rmtree(ws / ".lake", ignore_errors=True)
         check(
             "module paths starting with '-' are refused (never passed to lean as options)",
             all(resolve_repo_path(ws, ref)[2] == "invalid_path_characters" for ref in ("-o.lean", "QuantumInfo/-DmaxHeartbeats=0.lean", "-Foo.Bar")),
