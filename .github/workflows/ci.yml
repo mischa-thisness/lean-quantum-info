@@ -190,16 +190,28 @@ jobs:
               for p in sorted(root.rglob("*.lean"))
               if ".lake" not in p.parts and drop_rx.search(p.read_text(encoding="utf-8", errors="replace"))
           ]
-          required_guards = {
-              "QuantumInfo/Finite/Entropy/DPI.lean": "sandwichedRenyiEntropy_DPI_ax",
-              "QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean": "limit_hypotesting_eq_limit_rel_entropy",
-          }
+          # The public SSA results; QuantumInfoTest/Axioms.lean pins each one.
+          ssa_results = [
+              "Sᵥₙ_wm", "Sᵥₙ_strong_subadditivity", "Sᵥₙ_subadditivity",
+              "Sᵥₙ_pure_tripartite_triangle", "Sᵥₙ_triangle_ineq_one_way",
+              "Sᵥₙ_triangle_subaddivity", "Sᵥₙ_weak_monotonicity",
+              "qConditionalEnt_strong_subadditivity", "qMutualInfo_strong_subadditivity",
+              "qcmi_nonneg", "qcmi_le_2_log_dim", "qcmi_le_2_log_dim'",
+          ]
+          required_guards = [
+              ("QuantumInfo/Finite/Entropy/DPI.lean", "sandwichedRenyiEntropy_DPI_ax"),
+              ("QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean", "limit_hypotesting_eq_limit_rel_entropy"),
+          ] + [("QuantumInfoTest/Axioms.lean", name) for name in ssa_results]
           missing = [
               f"{f} ({name})"
-              for f, name in required_guards.items()
-              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"\b",
+              for f, name in required_guards
+              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"(?![\w'])",
                                (root / f).read_text(encoding="utf-8", errors="replace"))
           ]
+          # The pinned list of closure declarations that depend on a sorry must stay guarded.
+          if not re.search(r"#guard_msgs\s+in\s*#closure_nonstandard_axioms",
+                           (root / "QuantumInfoTest/ClosureSorries.lean").read_text(encoding="utf-8", errors="replace")):
+              missing.append("QuantumInfoTest/ClosureSorries.lean (#closure_nonstandard_axioms)")
           if dropped or missing:
               print("Axiom guard check FAILED: drop in", dropped, "missing", missing)
               sys.exit(1)

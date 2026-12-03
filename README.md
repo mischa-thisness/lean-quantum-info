@@ -32,7 +32,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
 - **PhysProof `v4.32.2` Compatibility Fork:**
   - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
-  - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — build clean on `v4.32.2` (0 errors, 0 custom axioms in the 45-module transitive closure, 0 `sorry`s in `SSA.lean`; the nine public SSA theorems depend only on `propext`, `Classical.choice`, `Quot.sound`).
+  - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — build clean on `v4.32.2` (0 errors, 0 custom axioms in the 45-module transitive closure, 0 `sorry`s in `SSA.lean`; the twelve public SSA results depend only on `propext`, `Classical.choice`, `Quot.sound`, pinned by `QuantumInfoTest/Axioms.lean`).
 - **Rich Formalized Quantum Information Library:**
   - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and Generalized Quantum Stein's Lemma.
 
@@ -141,7 +141,8 @@ This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/
   - `QuantumInfo.Finite.CPTPMap.CPTP`
   - `QuantumInfo.Finite.Entropy.VonNeumann`
   - `QuantumInfo.Finite.Entropy.SSA`
-- **Default build:** plain `lake build` builds the root `QuantumInfo` module, which imports the PhysProof aggregator and every module that compiles on `v4.32.2`.
+- **Default build:** plain `lake build` builds the root `QuantumInfo` module, which imports the PhysProof aggregator and every module that compiles on `v4.32.2`, and the `QuantumInfoTest` regression library (see below).
+- **Regression tests (`QuantumInfoTest`):** `lake build QuantumInfoTest` fails if any of the twelve public SSA results in `SSA.lean` depends on an axiom other than `propext`, `Classical.choice` and `Quot.sound` (`QuantumInfoTest/Axioms.lean`), if the API PhysProof uses changes shape (`QuantumInfoTest/API.lean`), or if the list of closure declarations that depend on a `sorry` changes (`QuantumInfoTest/ClosureSorries.lean`; delete names from its expectation as proofs land, never add them).
 - **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke several files (see [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md)). Relative entropy, DPI, LimSupInf, POVM, Qubit, Ensemble, Pinching, Entanglement, FreeState and HypothesisTesting have been repaired and are back in the default build. `Finite/ResourceTheory/SteinsLemma.lean` still fails and is imported only from [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until it is repaired.
 
 ---
@@ -164,6 +165,9 @@ lake build QuantumInfo.PhysProof
 
 # Or build everything in the default target (includes the closure)
 lake build
+
+# Axiom guards, API smoke tests and the closure sorry list
+lake build QuantumInfoTest
 ```
 
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)

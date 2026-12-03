@@ -20,7 +20,10 @@ Before opening a pull request that edits `.lean` files, verify that the default 
 lake exe cache get
 lake build                      # default target, must stay green
 lake build QuantumInfo.PhysProof  # just the PhysProof closure
+lake build QuantumInfoTest        # axiom guards, API smoke tests, closure sorry list
 ```
+
+`QuantumInfoTest` is part of the default target. If a proof you land removes a `sorry` from the closure, delete the declarations that disappear from the expectation in `QuantumInfoTest/ClosureSorries.lean`. Never edit a guard in `QuantumInfoTest` to accept a new axiom, a `sorry`, or a new closure declaration that depends on one; fix the regression or record it in a tracked issue.
 
 Modules that do not compile yet live in `QuantumInfo/Experimental.lean`, outside the default target. When you repair one, move its import back into `QuantumInfo.lean` and remove it from `Experimental.lean`.
 
