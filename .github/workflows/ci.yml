@@ -313,7 +313,7 @@ jobs:
               assert st == 200 and json.loads(txt)["result"]["protocolVersion"] == "2026-01-26"
 
               st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-              assert st == 200 and len(json.loads(txt)["result"]["tools"]) == 10
+              assert st == 200 and len(json.loads(txt)["result"]["tools"]) == 12
 
               # Live SSE
               st, hdr, txt = req("GET", "/api/v1/events?once=1")
