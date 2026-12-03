@@ -257,8 +257,9 @@ theorem val_apply_MState [DecidableEq dIn] (M : PTPMap dIn dOut) (ρ : MState dI
     (M ρ : HermitianMat dOut ℂ) = (instFunLike.coe M) ρ := by
   rfl
 
---If we have a PTPMap, the input and output dimensions are always both nonempty (otherwise
---we can't preserve trace) - or they're both empty. So `[Nonempty dIn]` will always suffice.
+--If the input dimension of a PTPMap is nonempty, so is the output dimension (otherwise
+--we can't preserve trace). The converse fails: the zero map from an empty input space is
+--trace preserving into any output space, so `[Nonempty dIn]` is a genuine hypothesis.
 -- This would be nice as an `instance` but that would leave `dIn` as a metavariable.
 theorem nonemptyOut (Λ : PTPMap dIn dOut) [hIn : Nonempty dIn] [DecidableEq dIn] : Nonempty dOut := by
   by_contra h
