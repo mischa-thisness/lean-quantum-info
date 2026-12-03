@@ -147,7 +147,11 @@ END_RX = re.compile(r"^\s*end(?:\s+([A-Za-z0-9_.'`]+))?\s*$")
 LEAN_DIAG_RX = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|info|information):\s*(?P<message>.*)$"
 )
-SAFE_TARGET_RX = re.compile(r"^[A-Za-z0-9_.\-/: ]+$")
+# One Lake build target: a library or module name (optionally `+Module`) with an optional
+# `:facet`. It can never start with '-', so Lake cannot read it as an option such as
+# --update, -d/--dir, -f/--file or -o, which would rewrite the manifest or leave the repo.
+SAFE_TARGET_TOKEN_RX = re.compile(r"^\+?[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*(?::[A-Za-z_][A-Za-z0-9_\-]*)?$")
+MAX_BUILD_TARGETS = 32
 # Lake prints diagnostics severity-first: `error: path/X.lean:12:2: message`.
 LAKE_DIAG_RX = re.compile(
     r"^(?P<severity>error|warning|info):\s*(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s*(?P<message>.*)$"
@@ -808,6 +812,9 @@ def resolve_repo_path(
         return None, None, "empty_path"
     if any(p in (".", "..") for p in parts):
         return None, None, "path_traversal_forbidden"
+    if any(p.startswith("-") for p in parts):
+        # The path is passed to `lake env lean` as an argument; '-x' would be read as an option.
+        return None, None, "invalid_path_characters"
     if any(p.lower() in (".git", ".lake", ".lqi-mcp-backups") for p in parts):
         return None, None, "protected_directory_forbidden"
 
@@ -1606,7 +1613,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         "Run Lake Build Target",
         "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, `declaration uses sorry` warning counts (sorry_warnings, sorry_free; ok reflects the exit code only), and clean toolchain checks. Runs Lake and Lean (code execution); force_run can make Lake download packages. Needs both agent_allow_writes and agent_allow_exec.",
         {
-            "target": {"type": "string", "description": "Optional Lake build target (e.g. 'QuantumInfo.Finite.Entropy.SSA' or 'physproof_closure'; empty builds default target)."},
+            "target": {"type": "string", "description": "Optional space-separated Lake build targets (library or module names such as 'QuantumInfo.Finite.Entropy.SSA', '+Module', 'name:facet', or 'physproof_closure'; empty builds the default target). Lake options and paths are rejected."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
             "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake build even if .lake/packages cache is not populated yet."},
         },
@@ -2729,9 +2736,17 @@ class LQIEngine:
             else:
                 targets = list(PHYSPROOF_CLOSURE_ROOTS)
         elif raw_target:
-            if not SAFE_TARGET_RX.match(raw_target):
-                return False, {"ok": False, "error": "invalid_build_target", "target": raw_target}
             targets = [t for t in raw_target.split() if t]
+            bad = [t for t in targets if not SAFE_TARGET_TOKEN_RX.match(t)]
+            if bad or len(targets) > MAX_BUILD_TARGETS:
+                return False, {
+                    "ok": False,
+                    "error": "invalid_build_target",
+                    "target": raw_target,
+                    "rejected": bad[:10],
+                    "hint": "Space-separated Lake targets: library or module names such as QuantumInfo.Finite.Entropy.SSA, "
+                    "optionally +Module or name:facet. Options (anything starting with '-') and paths are not accepted.",
+                }
 
         tc = inspect_toolchain_info(self.repo_root)
         env = tc["local_environment"]
@@ -4773,6 +4788,25 @@ def run_self_test(repo_root: Path) -> int:
         # Build tool returns structured status gracefully
         ok_bd, res_bd = ws_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Demo"})
         check("lqi_run_build graceful check", ok_bd and "targets" in res_bd)
+
+        lake_opt_results = [
+            ws_engine.execute_tool("lqi_run_build", {"target": t})
+            for t in ("--update QuantumInfo", "QuantumInfo -U", "-d ../other", "--dir=x", "-f QuantumInfo/Demo.lean", "QuantumInfo -o out.json", "-R", "QuantumInfo/Demo.lean", "a;b")
+        ]
+        check(
+            "lqi_run_build rejects Lake options and paths as targets",
+            all((not ok_t) and r_t.get("error") == "invalid_build_target" for ok_t, r_t in lake_opt_results),
+            str([r_t.get("error") for _, r_t in lake_opt_results]),
+        )
+        check(
+            "build target allowlist accepts library, module, +module and facet targets",
+            all(SAFE_TARGET_TOKEN_RX.match(t) for t in ("QuantumInfo", "QuantumInfo.Finite.Entropy.SSA", "+QuantumInfo.Demo", "QuantumInfo:olean", "ClassicalInfo.Prob'"))
+            and not any(SAFE_TARGET_TOKEN_RX.match(t) for t in ("-U", "--update", "a..b", ".a", "a/b", "a:-x", "")),
+        )
+        check(
+            "module paths starting with '-' are refused (never passed to lean as options)",
+            all(resolve_repo_path(ws, ref)[2] == "invalid_path_characters" for ref in ("-o.lean", "QuantumInfo/-DmaxHeartbeats=0.lean", "-Foo.Bar")),
+        )
 
         # Redaction check on lqi://toolchain
         _, _, tc_txt = ws_engine.read_resource("lqi://toolchain")
