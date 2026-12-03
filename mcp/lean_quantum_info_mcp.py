@@ -57,6 +57,11 @@ SERVER_VERSION = "1.0.0"
 DEFAULT_PORT = 18438
 DEFAULT_HOST = "127.0.0.1"
 MAX_BODY_BYTES = 4 * 1024 * 1024
+# Socket timeout per HTTP connection: an idle keep-alive or a client that stops sending
+# (or reading) releases its thread after this long. Tool run time is not limited by it.
+HTTP_SOCKET_TIMEOUT_SECONDS = 30.0
+# Each SSE stream holds one server thread for as long as the client stays connected.
+MAX_SSE_SUBSCRIBERS = 16
 SUPPORTED_PROTOCOLS = {
     "2024-11-05",
     "2025-03-26",
@@ -1386,9 +1391,12 @@ class EventHub:
         self._lock = threading.Lock()
         self._subs: Set[queue.Queue] = set()
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self, limit: Optional[int] = None) -> Optional[queue.Queue]:
+        """Register a subscriber queue, or return None when ``limit`` streams are already open."""
         q: queue.Queue = queue.Queue(maxsize=64)
         with self._lock:
+            if limit is not None and len(self._subs) >= limit:
+                return None
             self._subs.add(q)
         return q
 
@@ -3275,6 +3283,7 @@ class LQIHTTPServer(ThreadingHTTPServer):
 
 class LQIRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = HTTP_SOCKET_TIMEOUT_SECONDS
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Request lines only (method, path, status); headers such as Authorization are never logged.
@@ -3392,7 +3401,10 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_sse(self, max_events: Optional[int] = None) -> None:
         engine = self.lqi_server.engine
-        q = engine.events.subscribe()
+        q = engine.events.subscribe(limit=MAX_SSE_SUBSCRIBERS)
+        if q is None:
+            self._send_json(503, {"ok": False, "error": "too_many_sse_streams", "limit": MAX_SSE_SUBSCRIBERS}, {"Retry-After": "5"})
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -4863,6 +4875,35 @@ def run_self_test(repo_root: Path) -> int:
             # Live SSE endpoint
             st_sse, hdr_sse, txt_sse = _http_call(port, "GET", "/api/v1/events?once=1", headers=auth_hdr)
             check("GET /api/v1/events SSE", st_sse == 200 and "text/event-stream" in hdr_sse.get("content-type", "") and "event: connected" in txt_sse)
+
+            held = [ws_engine.events.subscribe() for _ in range(MAX_SSE_SUBSCRIBERS)]
+            try:
+                st_cap, _, txt_cap = _http_call(port, "GET", "/api/v1/events?once=1", headers=auth_hdr)
+            finally:
+                for hq in held:
+                    if hq is not None:
+                        ws_engine.events.unsubscribe(hq)
+            check("SSE streams are capped (503 too_many_sse_streams)", st_cap == 503 and "too_many_sse_streams" in txt_cap, f"{st_cap} {txt_cap[:200]}")
+
+            # An idle client is disconnected after the socket timeout instead of holding a thread forever.
+            saved_timeout = LQIRequestHandler.timeout
+            LQIRequestHandler.timeout = 1.0
+            idle_sock = socket.create_connection(("127.0.0.1", port), timeout=10.0)
+            try:
+                t_idle = time.monotonic()
+                try:
+                    idle_eof = idle_sock.recv(1) == b""
+                except OSError:
+                    idle_eof = True
+                idle_elapsed = time.monotonic() - t_idle
+            finally:
+                LQIRequestHandler.timeout = saved_timeout
+                idle_sock.close()
+            check(
+                f"HTTP handler sets a socket timeout ({HTTP_SOCKET_TIMEOUT_SECONDS:g}s) that drops idle connections",
+                LQIRequestHandler.timeout == HTTP_SOCKET_TIMEOUT_SECONDS and idle_eof and idle_elapsed < 9.0,
+                f"eof={idle_eof} after {idle_elapsed:.1f}s",
+            )
 
             # Identity challenge: no token needed, proof is HMAC(token, nonce + server address)
             nonce = "selftest-nonce-0123456789"
