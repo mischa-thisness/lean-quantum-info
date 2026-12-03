@@ -633,6 +633,45 @@ def _parse_host_list(val: Any) -> List[str]:
     return [x.strip() for x in items if x and x.strip()]
 
 
+def find_executable(name: str) -> Optional[str]:
+    """Absolute path of a toolchain binary (lake, lean, elan), never one from the current directory.
+
+    shutil.which and CreateProcess on Windows look in the current directory before PATH,
+    so a lake.exe or elan.exe shipped in an inspected checkout would run. This searches
+    only absolute PATH entries other than the current directory, then $ELAN_HOME/bin
+    (default ~/.elan/bin), and on Windows only .exe/.com files (no .bat/.cmd shims).
+    """
+    try:
+        cwd: Optional[Path] = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    exts = (".exe", ".com") if os.name == "nt" else ("",)
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d.strip()]
+    elan_home = os.environ.get("ELAN_HOME", "").strip()
+    try:
+        dirs.append(str(Path(elan_home).expanduser() / "bin") if elan_home else str(Path.home() / ".elan" / "bin"))
+    except RuntimeError:  # no home directory
+        pass
+    for d in dirs:
+        base = Path(d.strip().strip('"')).expanduser()
+        if not base.is_absolute():
+            continue  # "." and other relative entries mean "the current directory"
+        try:
+            base = base.resolve()
+        except OSError:
+            continue
+        if cwd is not None and base == cwd:
+            continue
+        for ext in exts:
+            cand = base / (name + ext)
+            try:
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
+            except OSError:
+                continue
+    return None
+
+
 def run_text_command(cmd: List[str], **kwargs: Any) -> "subprocess.CompletedProcess[str]":
     """subprocess.run with captured output decoded as UTF-8, never the ANSI code page.
 
@@ -1282,9 +1321,9 @@ def inspect_toolchain_info(repo_root: Path) -> Dict[str, Any]:
             }
             break
 
-    lake_bin = shutil.which("lake")
-    lean_bin = shutil.which("lean")
-    elan_bin = shutil.which("elan")
+    lake_bin = find_executable("lake")
+    lean_bin = find_executable("lean")
+    elan_bin = find_executable("elan")
 
     installed_toolchains: List[str] = []
     if elan_bin:
@@ -2372,7 +2411,10 @@ class LQIEngine:
             )
             lean_target = str(probe_file)
 
-        cmd = ["lake", "env", "lean"] + extra_args + [lean_target]
+        lake_bin = find_executable("lake")
+        if lake_bin is None:
+            return False, {"ok": False, "checked": False, "error": "lake_not_found", "path": rel_posix}
+        cmd = [lake_bin, "env", "lean"] + extra_args + [lean_target]
         t0 = time.monotonic()
         try:
             proc = run_text_command(cmd, cwd=str(self.repo_root), timeout=timeout_s)
@@ -2442,7 +2484,7 @@ class LQIEngine:
                 "toolchain_available": True,
                 "module": module_name_from_rel(rel_posix),
                 "path": rel_posix,
-                "command": cmd,
+                "command": ["lake"] + cmd[1:],  # resolved binary path not echoed to clients
                 "extra_args": extra_args,
                 "trust_degraded": bool(extra_args),
                 "exit_code": proc.returncode,
@@ -2795,7 +2837,10 @@ class LQIEngine:
                 + "`) first, or pass `force_run: true` to invoke `lake build` directly.",
             }
 
-        cmd = ["lake", "build"] + targets
+        lake_bin = find_executable("lake")
+        if lake_bin is None:
+            return False, {"ok": False, "built": False, "error": "lake_not_found", "targets": targets}
+        cmd = [lake_bin, "build"] + targets
         t0 = time.monotonic()
         try:
             proc = run_text_command(cmd, cwd=str(self.repo_root), timeout=timeout_s)
@@ -2806,7 +2851,7 @@ class LQIEngine:
                 "ok": proc.returncode == 0,
                 "built": True,
                 "toolchain_available": True,
-                "command": cmd,
+                "command": ["lake"] + cmd[1:],  # resolved binary path not echoed to clients
                 "targets": targets,
                 "exit_code": proc.returncode,
                 "duration_seconds": elapsed,
@@ -4289,6 +4334,29 @@ def run_self_test(repo_root: Path) -> int:
         ok_nb, nb = noexec_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Finite.Entropy.SSA"})
         check("exec_disabled guardrail blocks lqi_run_build", (not ok_nb) and nb.get("error") == "exec_disabled", str(nb))
 
+        # Toolchain binaries are never taken from the current directory (binary planting).
+        with tempfile.TemporaryDirectory(prefix="lqi_selftest_plant_") as plant_dir:
+            plant = Path(plant_dir)
+            planted = [plant / (n + ext) for n in ("lake", "elan", "lean") for ext in ((".exe", ".com") if os.name == "nt" else ("",))]
+            for pf in planted:
+                pf.write_bytes(b"")
+                pf.chmod(0o755)
+            saved_cwd, saved_path = os.getcwd(), os.environ.get("PATH", "")
+            try:
+                os.chdir(plant)
+                # Both "." and the current directory's absolute path on PATH must be skipped.
+                os.environ["PATH"] = os.pathsep.join([".", plant_dir, saved_path])
+                found = {n: find_executable(n) for n in ("lake", "elan", "lean")}
+            finally:
+                os.chdir(saved_cwd)
+                os.environ["PATH"] = saved_path
+            planted_res = {str(pf.resolve()) for pf in planted}
+            check(
+                "find_executable ignores binaries in the current directory and relative PATH entries",
+                all(v is None or (Path(v).is_absolute() and str(Path(v).resolve()) not in planted_res) for v in found.values()),
+                str(found),
+            )
+
         # Malformed arguments are tool errors, never exceptions that end the server.
         ok_ia, ia = ro_engine.execute_tool("lqi_list_modules", {"limit": "abc"})
         check("non-numeric limit is an invalid_argument error", (not ok_ia) and ia.get("error") == "invalid_argument" and ia.get("argument") == "limit", str(ia))
@@ -4755,7 +4823,8 @@ def run_self_test(repo_root: Path) -> int:
         # print_axioms report cannot be spoofed by earlier stdout, stderr, missing probes or
         # a repo file that redefines `#print axioms`.
         g = globals()
-        saved_fns = (g["run_text_command"], g["inspect_toolchain_info"])
+        saved_fns = (g["run_text_command"], g["inspect_toolchain_info"], g["find_executable"])
+        g["find_executable"] = lambda name: str(Path(tempfile.gettempdir()) / "placeholder-bin" / name)
         fake_out: Dict[str, Any] = {"rc": 0, "stdout": "", "stderr": ""}
         g["inspect_toolchain_info"] = lambda _root: {
             "required_toolchain": "placeholder",
@@ -4801,7 +4870,7 @@ def run_self_test(repo_root: Path) -> int:
             )
             check("lqi_check_module print_axioms refuses pp.* flags", (not ok_pp) and pp.get("error") == "print_axioms_incompatible_with_pp_flags")
         finally:
-            g["run_text_command"], g["inspect_toolchain_info"] = saved_fns
+            g["run_text_command"], g["inspect_toolchain_info"], g["find_executable"] = saved_fns
             for demo in ("EscDemo", "AxDemo", "PrintOverride"):
                 (ws / "QuantumInfo" / f"{demo}.lean").unlink(missing_ok=True)
 
