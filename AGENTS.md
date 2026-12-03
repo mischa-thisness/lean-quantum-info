@@ -1,6 +1,6 @@
 # Lean-QuantumInfo (PhysProof Fork) — Agent & Developer Context
 
-Read [README.md](README.md), [DOC.md](DOC.md), and [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) before modifying proofs or build files.
+Read [README.md](README.md), [DOC.md](DOC.md), and [LEAN-MIGRATION.md](LEAN-MIGRATION.md) before modifying proofs or build files.
 
 ## Quick Orientation
 - **Public Fork (MIT):** `https://github.com/mischa-thisness/lean-quantum-info`
@@ -17,7 +17,7 @@ Read [README.md](README.md), [DOC.md](DOC.md), and [LEAN-4.31-MIGRATION.md](LEAN
 2. **Typed-Sorry-Over-Weakening:** Never weaken theorem hypotheses/conclusions or introduce vacuous placeholders (`True`, `1 = 1`) to make a file compile. Use an honest typed `sorry` with a clear `-- TODO` comment when a sub-lemma remains open.
 3. **Zero Silent Escapes:** Never introduce `admit`, `sorryAx`, `native_decide`, `unsafe` declarations, `@[implemented_by]`, `@[extern]`, or `set_option debug.skipKernelTC`. Always verify with `lqi_audit_sorrys_and_axioms`.
 4. **Do Not Churn Toolchain Pins Lightly:** `lean-toolchain`, `lakefile.lean`, and `lake-manifest.json` are intentionally pinned to `v4.32.2` for reproducible downstream PhysProof builds (`lqi_write_module` protects them by design).
-5. **Lean 4.31 / 4.32 Tactic Pitfalls (see `LEAN-4.31-MIGRATION.md`):**
+5. **Lean 4.31 / 4.32 Tactic Pitfalls (see `LEAN-MIGRATION.md`):**
    - `simpa ... using h` fails at reducible transparency -> use `simpa ... using! h`.
    - `convert` may emit extra congruence goals -> use `convert X <;> first | rfl | <tac>` or explicit `case ... =>` blocks rather than fragile positional tactics.
    - `PositivityExt` `Strictness` carries `Option Q(PartialOrder _)` -> `match pα? with | none => pure .none | some _pα => do ...` at the top of `eval`.

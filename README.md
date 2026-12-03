@@ -33,7 +33,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
 - **PhysProof `v4.32.2` Compatibility Fork:**
-  - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md).
+  - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-MIGRATION.md](LEAN-MIGRATION.md).
   - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — compile on `v4.32.2` with 0 errors and 0 custom axioms in the 45-module transitive closure, but the closure is **not sorry-free**: `SSA.lean` has no `sorry`, while 12 lines elsewhere in the closure do — `CPTPMap.CPTP` 3, `CPTPMap.Dual` 2, `CPTPMap.MatrixMap` 2, `CPTPMap.Unbundled` 1, `ForMathlib.HermitianMat.Rpow` 2, `ForMathlib.MatrixNorm.TraceNorm` 1, `ForMathlib.Unitary` 1 — tracked in [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json), which the MCP self-test enforces so the count can only go down. The 30 closure declarations that depend on them (among them `CPTPMap.piProd`, `MatrixMap.dual`, the trace-norm triangle inequality and `LinearMap.IsSymmetric.conj_unitary_eigenvalue_equiv`) are listed in [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean); none of them reaches the SSA results; the twelve public SSA results depend only on `propext`, `Classical.choice`, `Quot.sound`, pinned by `QuantumInfoTest/Axioms.lean`).
 - **Rich Formalized Quantum Information Library:**
   - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and Generalized Quantum Stein's Lemma.
@@ -145,7 +145,7 @@ This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/
   - `QuantumInfo.Finite.Entropy.SSA`
 - **Default build:** plain `lake build` builds the root `QuantumInfo` module, which imports the PhysProof aggregator and every module that compiles on `v4.32.2`, and the `QuantumInfoTest` regression library (see below).
 - **Regression tests (`QuantumInfoTest`):** `lake build QuantumInfoTest` fails if any of the twelve public SSA results in `SSA.lean` depends on an axiom other than `propext`, `Classical.choice` and `Quot.sound` (`QuantumInfoTest/Axioms.lean`), if the API PhysProof uses changes shape (`QuantumInfoTest/API.lean`), or if the list of closure declarations that depend on a `sorry` changes (`QuantumInfoTest/ClosureSorries.lean`; delete names from its expectation as proofs land, never add them).
-- **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke several files (see [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md)). Relative entropy, DPI, LimSupInf, POVM, Qubit, Ensemble, Pinching, Entanglement, FreeState and HypothesisTesting have been repaired and are back in the default build. `Finite/ResourceTheory/SteinsLemma.lean` still fails and is imported only from [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until it is repaired.
+- **Not in the default build:** the fork's own toolchain bumps (from upstream's `v4.28.0` onward) broke several files (see [LEAN-MIGRATION.md](LEAN-MIGRATION.md)). Relative entropy, DPI, LimSupInf, POVM, Qubit, Ensemble, Pinching, Entanglement, FreeState and HypothesisTesting have been repaired and are back in the default build. `Finite/ResourceTheory/SteinsLemma.lean` still fails and is imported only from [`QuantumInfo/Experimental.lean`](QuantumInfo/Experimental.lean), which the root module does not import; `lake build QuantumInfo.Experimental` is expected to fail until it is repaired.
 
 ---
 
@@ -221,7 +221,8 @@ lean-quantum-info/
 ├── skills/
 │   └── lean-quantum-info/SKILL.md # Portable cross-agent skill definition
 ├── DOC.md                        # Comprehensive mathematical & Lean definition reference
-├── LEAN-4.31-MIGRATION.md        # Lean v4.30 -> v4.31 -> v4.32.2 migration notes & fix patterns
+├── LEAN-MIGRATION.md             # Lean v4.30 -> v4.31 -> v4.32.2 migration notes & fix patterns
+├── LEAN-4.31-MIGRATION.md        # Pointer to LEAN-MIGRATION.md (old name)
 ├── TODO.md                       # Mapping against Mark Wilde's Quantum Information Theory
 ├── llms.txt                      # Machine-readable AI discovery index
 ├── AGENTS.md                     # Developer / coding-agent quick context
@@ -263,7 +264,7 @@ Most stuff is in the `QuantumInfo/Finite` folder. There was a _tiny_ bit of infi
 
 The upstream docgen is available on [Alex Meiburg's website](https://ohaithe.re/Lean-QuantumInfo/QuantumInfo.html).
 
-[comment]: # (Note to self, instructions for building docs: `rm -rf .lake/build/doc/QuantumInfo* .lake/build/doc/ClassicalInfo*; lake -R -Kenv=dev build ClassicalInfo:docs QuantumInfo:doc`. In order to view them, `cd .lake/build/doc; python3 -m http.server`.)
+[comment]: # (Upstream note on building docs. It does not work in this fork as is: `lakefile.lean` does not require `doc-gen4`, so the `:docs` facets do not exist. Upstream used `rm -rf .lake/build/doc/QuantumInfo* .lake/build/doc/ClassicalInfo*; lake -R -Kenv=dev build ClassicalInfo:docs QuantumInfo:doc`, then `cd .lake/build/doc; python3 -m http.server`.)
 
 Documentation of the main definitions can be found at [DOC.md](./DOC.md). A majority of the work outlines the major definitions and theorems from Mark Wilde's _Quantum Information Theory_. A correspondence to the definitions and theorems (in the form of a todo-list) is in [TODO.md](./TODO.md).
 
@@ -305,7 +306,7 @@ or cite [the report](https://arxiv.org/abs/2510.08672) for the Stein's Lemma wor
 
 This repository reflects three clearly separated layers of provenance:
 
-- **Upstream Library:** Originally authored by Alex Meiburg ([`Timeroot/Lean-QuantumInfo`](https://github.com/Timeroot/Lean-QuantumInfo)) and upstream contributors under the MIT License. This fork is **not** a verbatim copy: the toolchain bumps changed many `.lean` files, `lakefile.lean`, `lake-manifest.json` and `lean-toolchain` (see [`LEAN-4.31-MIGRATION.md`](LEAN-4.31-MIGRATION.md) and `git diff d7652c8 HEAD`). The proofs the bumps had replaced with `sorry` in `ForMathlib/Majorization.lean` and `ResourceTheory/SteinsLemma.lean` have been restored, and CI rejects any `#print axioms` guard that accepts `sorryAx`. The Majorization proofs and the DPI axiom guard are checked by the default `lake build`; `SteinsLemma.lean` still has unrelated compile errors (it is only in `QuantumInfo/Experimental.lean`), so its restored proofs and its axiom guard are not yet checked by any build.
+- **Upstream Library:** Originally authored by Alex Meiburg ([`Timeroot/Lean-QuantumInfo`](https://github.com/Timeroot/Lean-QuantumInfo)) and upstream contributors under the MIT License. This fork is **not** a verbatim copy: the toolchain bumps changed many `.lean` files, `lakefile.lean`, `lake-manifest.json` and `lean-toolchain` (the toolchain moved from upstream's `v4.28.0` to `v4.32.2`; see [`LEAN-MIGRATION.md`](LEAN-MIGRATION.md), and `git diff --stat d7652c8 HEAD -- '*.lean' lakefile.lean lake-manifest.json lean-toolchain` for the exact list against upstream commit `d7652c8`). The proofs the bumps had replaced with `sorry` in `ForMathlib/Majorization.lean` and `ResourceTheory/SteinsLemma.lean` have been restored, and CI rejects any `#print axioms` guard that accepts `sorryAx`. The Majorization proofs and the DPI axiom guard are checked by the default `lake build`; `SteinsLemma.lean` still has unrelated compile errors (it is only in `QuantumInfo/Experimental.lean`), so its restored proofs and its axiom guard are not yet checked by any build.
 - **Lean `v4.31.0` → `v4.32.2` Compatibility Migration (August 2026):** Executed during the multi-agent [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early) campaign (specifically during the **Claude Fable 5** and **Claude Opus 5 (1M context)** era of August 2026).
 - **AI-Native MCP / REST / OpenAPI / SSE Server, Skill, CI & Documentation:** Generated and built by **Gemini 4 Neon (Extra High / XHigh reasoning effort)** in **Google Antigravity**, under the direction and review of Mischa.
 
@@ -318,7 +319,7 @@ This repository reflects three clearly separated layers of provenance:
 - [AGENTS.md](AGENTS.md) — Developer & coding-agent quick workspace context.
 - [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md) — Drop-in portable AI agent skill.
 - [DOC.md](DOC.md) — Comprehensive mathematical and Lean 4 definition reference.
-- [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) — Lean `v4.30` → `v4.31` → `v4.32.2` migration notes and fix patterns.
+- [LEAN-MIGRATION.md](LEAN-MIGRATION.md) — Lean `v4.30` → `v4.31` → `v4.32.2` migration notes and fix patterns.
 - [TODO.md](TODO.md) — Theorem checklist mapped against Mark Wilde's *Quantum Information Theory*.
 - [mcp/config.example.json](mcp/config.example.json) — Optional runtime `config.json` template.
 - [SECURITY.md](SECURITY.md) — Security and epistemic soundness policy.

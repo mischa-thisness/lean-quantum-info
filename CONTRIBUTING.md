@@ -31,7 +31,7 @@ Modules that do not compile yet live in `QuantumInfo/Experimental.lean`, outside
 - **Never weaken a theorem statement** or replace a goal with a vacuous proposition (`True`, `1 = 1`) just to pass compilation.
 - If a sub-lemma cannot yet be discharged, leave an honest typed `sorry` with a concise `-- TODO` explaining what remains.
 - **Zero silent kernel escapes:** Do not introduce `admit`, `sorryAx`, `native_decide`, `unsafe` declarations, `@[implemented_by]`, `@[extern]`, custom `axiom`s inside PhysProof's closure, or `set_option debug.skipKernelTC`.
-- Review [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) for reusable Lean 4.31/4.32 tactic patterns (`simpa ... using!`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).
+- Review [LEAN-MIGRATION.md](LEAN-MIGRATION.md) for reusable Lean 4.31/4.32 tactic patterns (`simpa ... using!`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).
 
 ### 3. MCP & Python Tooling Contributions
 - `mcp/lean_quantum_info_mcp.py` must remain **100% Python 3.11+ stdlib** (zero third-party pip packages).

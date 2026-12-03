@@ -13,8 +13,13 @@ import QuantumInfo.ForMathlib.HermitianMat.Sqrt
 set_option synthInstance.maxHeartbeats 400000
 
 /-!
-Quantities of quantum _relative entropy_, namely the (standard) quantum relative
-entropy, and generalizations such as sandwiched Rényi relative entropy.
+# Strong subadditivity of von Neumann entropy
+
+Proves strong subadditivity of von Neumann entropy (`Sᵥₙ_strong_subadditivity`,
+`S(ρ₁₂₃) + S(ρ₂) ≤ S(ρ₁₂) + S(ρ₂₃)`) and its consequences: subadditivity, the
+Araki–Lieb triangle inequality, weak monotonicity, strong subadditivity of conditional
+entropy and mutual information, non-negativity and bounds of the quantum conditional
+mutual information, and its chain rule.
 -/
 
 set_option backward.isDefEq.respectTransparency false

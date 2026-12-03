@@ -34,7 +34,7 @@
 ## Key Documentation
 - [README.md](README.md): Overview, fork provenance, AI-native MCP quickstart, build instructions, and upstream attribution
 - [DOC.md](DOC.md): Mathematical & physical definitions guide (`HermitianMat`, Loewner order, CFC, `Ket`/`Bra`, `MState`, `CPTPMap`, entropy)
-- [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md): Lean v4.30 -> v4.31 -> v4.32.2 migration engineering notes and reusable fix patterns
+- [LEAN-MIGRATION.md](LEAN-MIGRATION.md): Lean v4.30 -> v4.31 -> v4.32.2 migration engineering notes and reusable fix patterns
 - [TODO.md](TODO.md): Formalization correspondence checklist against Mark Wilde's *Quantum Information Theory*
 - [mcp/README.md](mcp/README.md): Full MCP/REST/OpenAPI/SSE reference and safety guardrails
 - [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md): Portable cross-agent skill instructions

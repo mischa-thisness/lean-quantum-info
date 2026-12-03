@@ -380,7 +380,7 @@ jobs:
       # StatMech and QuantumInfo.Experimental do not compile on the pinned
       # toolchain yet. Build them so regressions (or repairs) stay visible, but
       # do not fail the job. Root errors are split from `bad import` cascade
-      # errors as in LEAN-4.31-MIGRATION.md.
+      # errors as in LEAN-MIGRATION.md.
       - name: Known-broken modules (informational, allowed to fail)
         continue-on-error: true
         run: |
