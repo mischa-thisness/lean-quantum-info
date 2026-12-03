@@ -2,6 +2,8 @@
 <p align="center">
   <img src="docs/assets/hero-banner.png" alt="Lean QuantumInfo — FORMAL QUANTUM INFORMATION" width="100%" />
 </p>
+
+<p align="center"><sub>The banner's "0 .lean Diffs" text is out of date: this fork changes many <code>.lean</code> files relative to upstream (see <a href="#ai-authorship--provenance">AI Authorship &amp; Provenance</a>). The pinned Lean version is whatever <a href="lean-toolchain"><code>lean-toolchain</code></a> says.</sub></p>
 <!-- sovereign-studio:hero:end -->
 
 # Quantum Information in Lean (`lean-quantum-info`)
@@ -193,7 +195,7 @@ python3 mcp/lean_quantum_info_mcp.py --http --port 18438
   <img src="docs/assets/architecture.png" alt="Lean QuantumInfo Architecture & Signal Flow" width="100%" />
 </p>
 
-*The "CI Verified" label in this image means the `lean` CI job described in [What CI checks](#build-the-physproof-closure-lean-v4322): it builds the PhysProof closure, the default targets and `ClassicalInfo` on the pinned toolchain. `StatMech` and `QuantumInfo.Experimental` are not verified.*
+*This image's text is not kept in sync with the code; where they differ, the text of this README wins. The "CI Verified" and "Verified QuantumInfo Modules" labels mean only that the `lean` CI job described in [What CI checks](#build-the-physproof-closure-lean-v4322) compiles the PhysProof closure, the default targets and `ClassicalInfo` on the pinned toolchain; compiled modules still contain `sorry`s (see `physproof-closure-sorrys.json` and `QuantumInfoTest/ClosureSorries.lean`), and `StatMech` and `QuantumInfo.Experimental` are not verified. "Zero .lean divergence from upstream" and "Vendored" are false: the fork changes many `.lean` files (see [AI Authorship & Provenance](#ai-authorship--provenance)). Stein's lemma is not proved (`SteinsLemma.lean` does not compile yet and rests on the custom axiom `sandwichedRenyiEntropy_DPI_ax`), the data processing inequality is a `sorry` restated as that axiom, and fidelity's main properties are `sorry`s (see the status marks in [DOC.md](DOC.md)).*
 <!-- sovereign-studio:arch:end -->
 
 ---
@@ -273,7 +275,7 @@ See the upstream project report at [arXiv:2510.08672](https://arxiv.org/abs/2510
 
 ### Library Stats (Current `v4.32.2` Fork)
 
-Measured via `lqi_overview` across all tracked `.lean` modules (excluding `lakefile.lean`):
+Measured via `lqi_overview` across all tracked `.lean` modules (excluding `lakefile.lean`). These are lexical counts of source files: they include modules that do not compile (`QuantumInfo/Experimental.lean`'s `SteinsLemma`, `StatMech`) or that no library imports, and statements whose proof is a `sorry`, so they measure size, not proved results:
  * **82 Modules** (`QuantumInfo`: 71, `ClassicalInfo`: 7, `StatMech`: 4)
  * **29,437 Lines of Lean 4 Code**
  * **2,110 Declarations** (`1,298` theorems, `308` lemmas, `307` defs, `147` instances, `21` structures, `16` abbrevs, `11` classes, `1` opaque, `1` custom axiom `sandwichedRenyiEntropy_DPI_ax` outside PhysProof's closure)

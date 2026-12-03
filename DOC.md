@@ -2,6 +2,8 @@
 
 This document provides a comprehensive overview of mathematical and physical definitions in the Lean-QuantumInfo library, explaining the exact conventions adopted, their motivations, and key theorems.
 
+> **Proof status.** This guide describes what the library *states*, not only what it has proved. Entries marked *(sorry)* are stated in Lean but their proof is, or depends on, a `sorry`; entries marked *(not formalized)* exist only as prose or a `TODO` comment; *(axiom)* means the proof rests on the custom axiom `sandwichedRenyiEntropy_DPI_ax`. Unmarked entries were not individually audited, so run `#print axioms <name>` before relying on one. For the PhysProof closure, the authoritative list of `sorry`-dependent declarations is [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).
+
 ---
 
 ## Table of Contents
@@ -1058,7 +1060,7 @@ The adjoint map with respect to the Hilbert-Schmidt inner product.
 
 **Defining property:** `Tr[M(X) * Y] = Tr[X * M.dual(Y)]`
 
-**Key theorems:**
+**Key theorems** *(all sorry: they rest on `MatrixMap.Dual.trace_eq`, whose proof is a `sorry`)*:
 - **`IsCompletelyPositive.dual`**: CP maps have CP duals
 - **`dual_kron`**: `(M ⊗ₖₘ N).dual = M.dual ⊗ₖₘ N.dual`
 - **`dual_id`**: `(MatrixMap.id A 𝕜).dual = MatrixMap.id A 𝕜`
@@ -1117,7 +1119,7 @@ Quantum mutual information: `I(A:B) = S(ρ_A) + S(ρ_B) - S(ρ_{AB})`.
 - Measures total correlations (classical + quantum)
 
 **Relationship to relative entropy:**
-- **`qMutualInfo_as_qRelativeEnt`**: `I(A:B) = 𝐃(ρ_{AB} ‖ ρ_A ⊗ ρ_B)`
+- **`qMutualInfo_as_qRelativeEnt`**: `I(A:B) = 𝐃(ρ_{AB} ‖ ρ_A ⊗ ρ_B)` *(sorry)*
 
 ### Conditional Mutual Information
 
@@ -1164,8 +1166,8 @@ When supports are compatible, otherwise `+∞`.
 **Properties:**
 - **Non-negativity:** `0 ≤ 𝐃(ρ‖σ)` with equality iff `ρ = σ` (quantum Pinsker)
 - **`qRelativeEnt_additive`**: `𝐃(ρ₁ ⊗ᴹ ρ₂‖σ₁ ⊗ᴹ σ₂) = 𝐃(ρ₁‖σ₁) + 𝐃(ρ₂‖σ₂)`
-- **`qRelativeEnt_joint_convexity`**: Jointly convex in `(ρ, σ)`
-- **Data processing inequality:** `𝐃(Λ ρ‖Λ σ) ≤ 𝐃(ρ‖σ)` for any CPTP `Λ`
+- **`qRelativeEnt_joint_convexity`**: Jointly convex in `(ρ, σ)` *(sorry)*
+- **Data processing inequality:** `𝐃(Λ ρ‖Λ σ) ≤ 𝐃(ρ‖σ)` for any CPTP `Λ` *(sorry: `sandwichedRenyiEntropy_DPI` is a `sorry`; results that need it use the axiom `sandwichedRenyiEntropy_DPI_ax` instead)*
 
 **Relationship to mutual information:**
 Mutual information is relative entropy to the product state:
@@ -1296,10 +1298,11 @@ The **trace distance** between states: `D(ρ, σ) = (1/2) ‖ρ - σ‖₁`.
 **Interpretation:** The trace norm `‖A‖₁ = Tr[√(A†A)]` is the sum of singular values.
 
 **Properties:**
-- **Bounds:** `0 ≤ TrDistance ρ σ ≤ 1`
-- **`TrDistance.prob`**: Can be bundled as a `Prob`
-- **Metric:** Forms a metric on `MState d`
-- **Contractivity:** `TrDistance (Λ ρ) (Λ σ) ≤ TrDistance ρ σ` for CPTP `Λ`
+- **Bounds:** `0 ≤ TrDistance ρ σ ≤ 1` (`TrDistance.ge_zero`; `TrDistance.le_one` is *(sorry)*: it uses the trace-norm triangle inequality, which rests on a `sorry`)
+- **`TrDistance.prob`**: Can be bundled as a `Prob` *(sorry, via `le_one`)*
+- **`TrDistance.symm`**: `TrDistance ρ σ = TrDistance σ ρ`
+- **Metric:** Forms a metric on `MState d` *(not formalized)*
+- **Contractivity:** `TrDistance (Λ ρ) (Λ σ) ≤ TrDistance ρ σ` for CPTP `Λ` *(not formalized)*
   - Channels cannot increase distinguishability
 
 **Physical meaning:** Optimal success probability in distinguishing `ρ` from `σ` using any measurement.
@@ -1307,27 +1310,29 @@ The **trace distance** between states: `D(ρ, σ) = (1/2) ‖ρ - σ‖₁`.
 ### Fidelity
 
 ```lean
-def Fidelity (ρ σ : MState d) : ℝ
+def MState.fidelity (ρ σ : MState d) : ℝ
 ```
 
 The **fidelity** between states: `F(ρ, σ) = Tr[√(√ρ σ √ρ)]`.
 
-**Alternative definition (via purifications):** Maximum overlap between purifications of `ρ` and `σ`.
+**Alternative definition (via purifications):** Maximum overlap between purifications of `ρ` and `σ` *(not formalized)*.
 
 **Properties:**
-- **Bounds:** `0 ≤ Fidelity ρ σ ≤ 1`
-- **`Fidelity.prob`**: Can be bundled as a `Prob`
-- **Symmetry:** `Fidelity ρ σ = Fidelity σ ρ`
-- **Monotonicity:** `Fidelity (Λ ρ) (Λ σ) ≥ Fidelity ρ σ` for CPTP `Λ`
+- **Bounds:** `0 ≤ fidelity ρ σ ≤ 1` (`fidelity_ge_zero`; `fidelity_le_one` is *(sorry)*)
+- **`fidelity_prob`**: Can be bundled as a `Prob` *(sorry, via `fidelity_le_one`)*
+- **`fidelity_self_eq_one`**: `fidelity ρ ρ = 1`
+- **`fidelity_eq_one_iff_self`**: `fidelity ρ σ = 1 ↔ ρ = σ` *(sorry in the `→` direction)*
+- **Symmetry:** `fidelity_symm` *(sorry)*
+- **Monotonicity:** `fidelity_channel_nondecreasing`, `fidelity (Λ ρ) (Λ σ) ≥ fidelity ρ σ` for CPTP `Λ` *(sorry)*
   - Opposite direction from trace distance!
   
 **Physical meaning:** Measures "closeness" of quantum states, with different operational interpretation than trace distance.
 
-**Uhlmann's theorem:** The fidelity is achieved by optimal choice of purifications.
+**Uhlmann's theorem:** The fidelity is achieved by optimal choice of purifications *(not formalized)*.
 
 ### Relationships
 
-The trace distance and fidelity are related by various inequalities:
+The trace distance and fidelity are related by various inequalities *(not formalized)*:
 
 **Fuchs-van de Graaf inequalities:**
 ```
@@ -1529,10 +1534,10 @@ open scoped Braket        -- enables ∣ψ〉, 〈ψ∣, etc.
 9. **`IsTracePreserving.of_kraus_isTracePreserving`** (Kraus TP Criterion):
    Kraus operators `{Mₖ, Nₖ}` define a TP map iff `∑ₖ Nₖ† Mₖ = I`.
 
-10. **`IsCompletelyPositive.dual`** (Duality of CP Maps):
+10. **`IsCompletelyPositive.dual`** (Duality of CP Maps) *(sorry, via `MatrixMap.Dual.trace_eq`)*:
     The dual of a completely positive map is completely positive.
 
-11. **`dual_kron`** (Duality Preserves Kronecker Products):
+11. **`dual_kron`** (Duality Preserves Kronecker Products) *(sorry, via `MatrixMap.Dual.trace_eq`)*:
     `(M ⊗ₖₘ N).dual = M.dual ⊗ₖₘ N.dual`
 
 ### Information Theory
@@ -1542,7 +1547,7 @@ open scoped Braket        -- enables ∣ψ〉, 〈ψ∣, etc.
     𝐃(ρ₁ ⊗ᴹ ρ₂‖σ₁ ⊗ᴹ σ₂) = 𝐃(ρ₁‖σ₁) + 𝐃(ρ₂‖σ₂)
     ```
 
-13. **`qRelativeEnt_joint_convexity`** (Joint Convexity):
+13. **`qRelativeEnt_joint_convexity`** (Joint Convexity) *(sorry)*:
     Quantum relative entropy is jointly convex in both arguments.
 
 14. **`sandwichedRelRentropy_additive`** (Rényi Additivity):
@@ -1551,7 +1556,7 @@ open scoped Braket        -- enables ∣ψ〉, 〈ψ∣, etc.
 15. **`Sᵥₙ_weak_monotonicity`** (Weak Monotonicity):
     Related to strong subadditivity of von Neumann entropy.
 
-16. **`qMutualInfo_as_qRelativeEnt`** (Mutual Information as Relative Entropy):
+16. **`qMutualInfo_as_qRelativeEnt`** (Mutual Information as Relative Entropy) *(sorry)*:
     ```
     I(A:B) = 𝐃(ρ_{AB} ‖ ρ_A ⊗ ρ_B)
     ```
