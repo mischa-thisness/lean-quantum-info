@@ -30,6 +30,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import queue
 import re
@@ -50,6 +51,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 SERVER_NAME = "lean-quantum-info-mcp"
+# Diagnostics go to stderr only: stdout carries the stdio MCP framing.
+LOG = logging.getLogger(SERVER_NAME)
 SERVER_VERSION = "1.0.0"
 DEFAULT_PORT = 18438
 DEFAULT_HOST = "127.0.0.1"
@@ -367,6 +370,47 @@ def _parse_bool(val: Any, default: bool) -> bool:
         if low in ("0", "false", "no", "off"):
             return False
     return default
+
+
+class ToolArgumentError(ValueError):
+    """A tool argument has the wrong type or value; reported to the caller as invalid_argument."""
+
+    def __init__(self, argument: str, detail: str) -> None:
+        super().__init__(f"{argument}: {detail}")
+        self.argument = argument
+        self.detail = detail
+
+
+def _int_arg(args: Dict[str, Any], key: str, default: int, lo: Optional[int] = None, hi: Optional[int] = None) -> int:
+    """Read an integer tool argument and clamp it to [lo, hi].
+
+    Missing, null and blank values give ``default``; numeric strings ("25") and integral
+    floats (25.0) are accepted, since LLM clients send both. Booleans, fractions and any
+    other value raise ToolArgumentError instead of escaping as a crash.
+    """
+    val = args.get(key)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        n = default
+    elif isinstance(val, bool):
+        raise ToolArgumentError(key, "expected an integer, got a boolean")
+    elif isinstance(val, int):
+        n = val
+    elif isinstance(val, float):
+        if not val.is_integer():  # also rejects nan and inf
+            raise ToolArgumentError(key, f"expected an integer, got {val!r}")
+        n = int(val)
+    elif isinstance(val, str):
+        try:
+            n = int(val.strip(), 10)
+        except ValueError:
+            raise ToolArgumentError(key, f"expected an integer, got {val[:40]!r}") from None
+    else:
+        raise ToolArgumentError(key, f"expected an integer, got {type(val).__name__}")
+    if lo is not None:
+        n = max(lo, n)
+    if hi is not None:
+        n = min(hi, n)
+    return n
 
 
 def load_runtime_config(
@@ -1092,6 +1136,8 @@ def list_lean_files(repo_root: Path) -> List[Path]:
             continue
         if p.name == "lakefile.lean" and len(rel_parts) == 1:
             continue
+        if not _is_relative_to(p.resolve(), root):
+            continue  # a symlink pointing outside the repository: never read or report it
         files.append(p)
     return files
 
@@ -1819,7 +1865,7 @@ class LQIEngine:
         prefix = str(args.get("prefix", "") or "").strip()
         only_sorrys = bool(args.get("only_with_sorrys", False))
         sort_by = str(args.get("sort_by", "module") or "module")
-        limit = max(1, min(500, int(args.get("limit", 200))))
+        limit = _int_arg(args, "limit", 200, 1, 500)
 
         items: List[Dict[str, Any]] = []
         for m, info in mods.items():
@@ -1875,7 +1921,7 @@ class LQIEngine:
         mod_filter = str(args.get("module", "") or "").strip()
         case_sensitive = bool(args.get("case_sensitive", False))
         only_sorrys = bool(args.get("only_with_sorrys", False))
-        limit = max(1, min(250, int(args.get("limit", 50))))
+        limit = _int_arg(args, "limit", 50, 1, 250)
 
         flags = 0 if case_sensitive else re.IGNORECASE
         if use_regex and len(query) > MAX_REGEX_PATTERN_LENGTH:
@@ -1955,7 +2001,7 @@ class LQIEngine:
         raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         total_lines = len(raw_lines)
         include_nums = bool(args.get("include_line_numbers", True))
-        max_lines = max(1, min(1000, int(args.get("max_lines", 250))))
+        max_lines = _int_arg(args, "max_lines", 250, 1, 1000)
         decl_name = str(args.get("declaration", "") or "").strip()
 
         decl_match: Optional[Dict[str, Any]] = None
@@ -1980,9 +2026,11 @@ class LQIEngine:
             s_line = max(1, decl_match["line"] - (4 if decl_match["doc"] else 1))
             e_line = min(total_lines, decl_match["end_line"])
         else:
-            s_line = max(1, int(args.get("start_line", 1) or 1))
-            req_end = args.get("end_line")
-            e_line = min(total_lines, int(req_end)) if req_end is not None else min(total_lines, s_line + max_lines - 1)
+            s_line = max(1, _int_arg(args, "start_line", 1) or 1)
+            if args.get("end_line") is None or str(args.get("end_line")).strip() == "":
+                e_line = min(total_lines, s_line + max_lines - 1)
+            else:
+                e_line = min(total_lines, _int_arg(args, "end_line", s_line))
 
         if e_line < s_line:
             e_line = s_line
@@ -2205,7 +2253,7 @@ class LQIEngine:
         if not target.exists():
             return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
 
-        timeout_s = max(5, min(600, int(args.get("timeout_seconds", self.config.get("lake_timeout_seconds", 120)))))
+        timeout_s = _int_arg(args, "timeout_seconds", _int_arg(self.config, "lake_timeout_seconds", 120), 5, 600)
         force_run = bool(args.get("force_run", False))
         print_axioms = bool(args.get("print_axioms", False))
         extra_args_raw = args.get("extra_args") or []
@@ -2430,8 +2478,8 @@ class LQIEngine:
         elif mode == "replace_range":
             if not existed:
                 return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
-            s_line = int(args.get("start_line", 0) or 0)
-            e_line = int(args.get("end_line", 0) or 0)
+            s_line = _int_arg(args, "start_line", 0)
+            e_line = _int_arg(args, "end_line", 0)
             if s_line < 1 or e_line < s_line:
                 return False, {"ok": False, "error": "invalid_line_range", "start_line": s_line, "end_line": e_line}
             lines = old_content.splitlines(keepends=True)
@@ -2651,7 +2699,7 @@ class LQIEngine:
             return False, {"ok": False, "error": "exec_disabled", "hint": "Enable agent_allow_exec or LQI_ALLOW_EXEC=1."}
 
         raw_target = str(args.get("target", "") or "").strip()
-        timeout_s = max(5, min(1800, int(args.get("timeout_seconds", 300))))
+        timeout_s = _int_arg(args, "timeout_seconds", 300, 5, 1800)
         force_run = bool(args.get("force_run", False))
 
         targets: List[str] = []
@@ -2748,9 +2796,28 @@ class LQIEngine:
         fn = dispatch.get(name)
         if fn is None:
             return False, {"ok": False, "error": "unknown_tool", "tool": name}
-        ok, payload = fn()
+        try:
+            ok, payload = fn()
+        except ToolArgumentError as exc:
+            ok, payload = False, {"ok": False, "error": "invalid_argument", "tool": name, "argument": exc.argument, "detail": exc.detail}
+        except Exception as exc:
+            # One failing tool must not take the server (and every other tool) down with it.
+            LOG.exception("tool %s raised", name)
+            ok, payload = False, {"ok": False, "error": "internal_error", "tool": name, "detail": self._error_detail(exc)}
         self.events.publish("tool_call", {"tool": name, "ok": ok})
         return ok, payload
+
+    def _error_detail(self, exc: BaseException) -> str:
+        """Short exception summary for clients, with the absolute repository path elided."""
+        text = f"{type(exc).__name__}: {exc}"
+        for root in {str(self.repo_root), str(self.repo_root.resolve())}:
+            text = text.replace(root, "<repo>")
+        return text[:500]
+
+    def _rpc_internal_error(self, rid: Any, exc: BaseException) -> Dict[str, Any]:
+        if isinstance(exc, ToolArgumentError):
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Invalid params: {exc}"}}
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {self._error_detail(exc)}"}}
 
     # --- Resources ---
 
@@ -2891,7 +2958,11 @@ class LQIEngine:
 
         if method == "resources/read":
             uri = str(params.get("uri", "") or "")
-            ok, mime, text = self.read_resource(uri)
+            try:
+                ok, mime, text = self.read_resource(uri)
+            except Exception as exc:
+                LOG.exception("resources/read %s raised", uri)
+                return self._rpc_internal_error(rid, exc)
             if not ok:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
             return {
@@ -2905,7 +2976,11 @@ class LQIEngine:
 
         if method == "prompts/get":
             pname = str(params.get("name", "") or "")
-            ok, result = self.get_prompt(pname, params.get("arguments"))
+            try:
+                ok, result = self.get_prompt(pname, params.get("arguments"))
+            except Exception as exc:
+                LOG.exception("prompts/get %s raised", pname)
+                return self._rpc_internal_error(rid, exc)
             if not ok:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": json.dumps(result)}}
             return {"jsonrpc": "2.0", "id": rid, "result": result}
@@ -3306,7 +3381,34 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
         finally:
             engine.events.unsubscribe(q)
 
+    def _run_guarded(self, handler: Any) -> None:
+        """Run a request handler; an unexpected exception becomes a JSON 4xx/5xx, not a dropped connection."""
+        try:
+            handler()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception as exc:
+            engine = self.lqi_server.engine
+            if isinstance(exc, ToolArgumentError):
+                status, payload = 400, {"ok": False, "error": "invalid_argument", "argument": exc.argument, "detail": exc.detail}
+            else:
+                LOG.exception("unhandled error in %s %s", self.command, urllib.parse.urlsplit(self.path).path)
+                status, payload = 500, {"ok": False, "error": "internal_error", "detail": engine._error_detail(exc)}
+            try:
+                self._send_json(status, payload, close_conn=True)
+            except OSError:
+                self.close_connection = True
+
     def do_GET(self) -> None:  # noqa: N802
+        self._run_guarded(self._do_get)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._run_guarded(self._do_post)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._run_guarded(self._do_delete)
+
+    def _do_get(self) -> None:
         path, qs = self._query_params()
         engine = self.lqi_server.engine
         host, port = self.lqi_server.server_address[0], self.lqi_server.server_address[1]
@@ -3451,7 +3553,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"ok": False, "error": "not_found", "path": path})
 
-    def do_DELETE(self) -> None:  # noqa: N802
+    def _do_delete(self) -> None:
         path, _ = self._query_params()
         if not self._check_security():
             return
@@ -3460,7 +3562,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"ok": False, "error": "not_found", "path": path})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def _do_post(self) -> None:
         path, _ = self._query_params()
         if not self._check_security():
             return
@@ -3779,7 +3881,13 @@ def serve_stdio(engine: LQIEngine) -> int:
             sys.stdout.flush()
             continue
 
-        resp = engine.handle_rpc(req)
+        try:
+            resp = engine.handle_rpc(req)
+        except Exception as exc:
+            # Keep serving: a crash here would cost the client every tool for the session.
+            LOG.exception("stdio request raised")
+            rid = req.get("id") if isinstance(req, dict) else None
+            resp = engine._rpc_internal_error(rid, exc)
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
@@ -4081,6 +4189,48 @@ def run_self_test(repo_root: Path) -> int:
         check("exec_disabled guardrail blocks lqi_check_module", (not ok_ne) and ne.get("error") == "exec_disabled", str(ne))
         ok_nb, nb = noexec_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Finite.Entropy.SSA"})
         check("exec_disabled guardrail blocks lqi_run_build", (not ok_nb) and nb.get("error") == "exec_disabled", str(nb))
+
+        # Malformed arguments are tool errors, never exceptions that end the server.
+        ok_ia, ia = ro_engine.execute_tool("lqi_list_modules", {"limit": "abc"})
+        check("non-numeric limit is an invalid_argument error", (not ok_ia) and ia.get("error") == "invalid_argument" and ia.get("argument") == "limit", str(ia))
+        ok_nl, nl = ro_engine.execute_tool("lqi_list_modules", {"limit": None})
+        ok_sl, sl = ro_engine.execute_tool("lqi_list_modules", {"limit": "3"})
+        check("null limit uses the default, numeric string is accepted", ok_nl and ok_sl and sl.get("returned") == 3, str(sl)[:200])
+        ok_fl, fl = ro_engine.execute_tool("lqi_read_module", {"module": "QuantumInfo.Finite.MState", "start_line": 2.5})
+        ok_rn, _ = ro_engine.execute_tool("lqi_read_module", {"module": "QuantumInfo.Finite.MState", "start_line": None, "end_line": "4"})
+        check("fractional start_line is rejected, null/str line numbers work", (not ok_fl) and fl.get("argument") == "start_line" and ok_rn, str(fl))
+        ok_bt, bt = ro_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo.Finite.MState", "timeout_seconds": True})
+        check("boolean timeout_seconds is rejected", (not ok_bt) and bt.get("error") in ("invalid_argument", "exec_disabled"), str(bt))
+        bad_rpc = ro_engine.handle_rpc(
+            {"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "lqi_search_declarations", "arguments": {"query": "x", "limit": [1]}}}
+        )
+        check(
+            "tools/call with a bad argument answers isError instead of raising",
+            bool(bad_rpc) and bad_rpc["result"]["isError"] is True and bad_rpc["result"]["structuredContent"]["error"] == "invalid_argument",
+            str(bad_rpc)[:300],
+        )
+        boom_engine = LQIEngine(ro_cfg)
+
+        def _boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError(f"boom under {boom_engine.repo_root}")
+
+        boom_engine.tool_overview = _boom  # type: ignore[method-assign]
+        boom_engine.get_prompt = _boom  # type: ignore[method-assign]
+        LOG.disabled = True  # the tracebacks below are expected
+        ok_bm, bm = boom_engine.execute_tool("lqi_overview", {})
+        check(
+            "a tool that raises returns internal_error without the absolute repo path",
+            (not ok_bm) and bm.get("error") == "internal_error" and str(boom_engine.repo_root) not in bm.get("detail", "x"),
+            str(bm),
+        )
+        rr_bm = boom_engine.handle_rpc({"jsonrpc": "2.0", "id": 32, "method": "resources/read", "params": {"uri": "lqi://overview"}})
+        pg_bm = boom_engine.handle_rpc({"jsonrpc": "2.0", "id": 33, "method": "prompts/get", "params": {"name": "epistemic-audit"}})
+        LOG.disabled = False
+        check(
+            "resources/read and prompts/get turn exceptions into JSON-RPC -32603",
+            bool(rr_bm) and rr_bm.get("error", {}).get("code") == -32603 and bool(pg_bm) and pg_bm.get("error", {}).get("code") == -32603,
+            f"{rr_bm} {pg_bm}",
+        )
 
         def _call(tool: str) -> str:
             return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
@@ -4397,6 +4547,11 @@ def run_self_test(repo_root: Path) -> int:
                     ensure_ascii=False,
                 ).encode("utf-8")
                 + b"\n",
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lqi_list_modules", "arguments": {"limit": "abc"}}}
+                ).encode("utf-8")
+                + b"\n",
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {}}).encode("utf-8") + b"\n",
             ]
         )
         try:
@@ -4408,6 +4563,12 @@ def run_self_test(repo_root: Path) -> int:
         except Exception as exc:  # pragma: no cover - reported as a failed check
             stdio_proc, stdio_replies = None, [{"exception": str(exc)}]
         uni_file = ws / "QuantumInfo" / "Unicode.lean"
+        check(
+            "stdio answers a malformed tools/call with isError and keeps serving",
+            any(r.get("id") == 3 and r.get("result", {}).get("isError") is True for r in stdio_replies)
+            and any(r.get("id") == 4 and r.get("result") == {} for r in stdio_replies),
+            str(stdio_replies)[-400:],
+        )
         check(
             "stdio rejects non-UTF-8 line with a parse error and keeps serving",
             any(r.get("error", {}).get("code") == -32700 for r in stdio_replies)
@@ -4590,6 +4751,23 @@ def run_self_test(repo_root: Path) -> int:
 
             st_st, _, txt_st = _http_call(port, "GET", "/api/v1/status", headers=auth_hdr)
             check("GET /api/v1/status", st_st == 200 and json.loads(txt_st).get("ok") is True)
+
+            st_ba, _, txt_ba = _http_call(port, "POST", "/api/v1/tool/lqi_list_modules", body={"limit": "abc"}, headers=auth_hdr)
+            check("HTTP tool call with a bad argument answers 400 invalid_argument", st_ba == 400 and "invalid_argument" in txt_ba, txt_ba[:200])
+
+            def _raise_overview() -> Any:
+                raise RuntimeError("selftest-induced failure")
+
+            ws_engine.tool_overview = _raise_overview  # type: ignore[method-assign]
+            LOG.disabled = True
+            try:
+                st_500, _, txt_500 = _http_call(port, "GET", "/api/v1/status", headers=auth_hdr)
+            finally:
+                LOG.disabled = False
+                del ws_engine.tool_overview
+            check("HTTP handler exception answers 500 JSON instead of dropping the connection", st_500 == 500 and "internal_error" in txt_500, f"{st_500} {txt_500[:200]}")
+            st_after, _, _ = _http_call(port, "GET", "/api/v1/status", headers=auth_hdr)
+            check("HTTP server keeps serving after a handler exception", st_after == 200)
 
             # Streamable HTTP /mcp initialize + tools/call
             st_m1, _, txt_m1 = _http_call(
