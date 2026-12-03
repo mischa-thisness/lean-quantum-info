@@ -29,7 +29,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
 
 - **AI-Native / Full MCP Controllability (Zero Pip Dependencies):**
   - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.11+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
-  - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, a comment-aware lexical scan for `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque` and `#exit` (with Lean-backed `#print axioms` per declaration via `lqi_check_module(print_axioms=true)`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (with a heuristic screen for vacuous statements), and Lake type-checking/builds.
+  - **12 Intent-Shaped Read & Write Tools + 5 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, a comment-aware lexical scan for `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque` and `#exit` (with Lean-backed `#print axioms` per declaration via `lqi_check_module(print_axioms=true)`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs, automatic backups, rollback of edits that fail verification and an undo tool, typed theorem-stub scaffolding (with a heuristic screen for vacuous statements), and Lake type-checking/builds.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`, which also stops the server from running Lean or Lake), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
 - **PhysProof `v4.32.2` Compatibility Fork:**
@@ -108,11 +108,13 @@ python3 mcp/lean_quantum_info_mcp.py --print-config [http|stdio|claude|cursor|an
 | `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware **lexical** scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide` / `decide +native`, `ofReduceBool`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass options. A fast pre-check: it cannot see `sorry` reached through other declarations; `lqi_check_module(print_axioms=true)` asks Lean |
 | `lqi_import_graph` | Yes | Direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid graph |
 | `lqi_check_module` | No (runs Lean) | Invoke `lake env lean <file>` with structured `file:line:col` diagnostics or clean toolchain availability report; `ok` requires a clean compile with no `declaration uses 'sorry'` warning. Lean elaborates the lakefile and the file, which can run code; off under `--read-only` |
-| `lqi_write_module` | No | Sandboxed create/overwrite/`replace_text`/`replace_range` on `.lean` files with `dry_run` diff preview, backup, and optional Lean verification |
+| `lqi_write_module` | No | Sandboxed create/overwrite/`replace_text`/`replace_range` on `.lean` files with `dry_run` diff preview, backup, and optional Lean verification that undoes the write if the file no longer compiles (`rollback_on_error`) |
 | `lqi_append_theorem_stub` | No | Append a typed `theorem`/`lemma` stub ending in `sorry`, backing up the file first. A heuristic screen rejects obvious vacuous statements (`True`, `True ∧ True`, `a = a`); it does not prove a statement is meaningful |
+| `lqi_list_backups` | Yes | List saved backups (newest first) with stamp, SHA-256 and whether the file still matches |
+| `lqi_restore_backup` | No | Undo an edit by restoring a backup byte for byte (`dry_run` supported); the replaced contents are backed up first |
 | `lqi_run_build` | No | Run `lake build <target>` (including `target="physproof_closure"`) with timeout, root-vs-cascade error counts and `sorry_warnings` (parsed from Lake's `severity: file:line:col` log) |
 
-- **4 Live Resources (`resources/read`):** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain` *(secrets automatically redacted)*.
+- **5 Live Resources (`resources/read`):** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://history` *(recent agent writes, restores and builds from the audit log)*, `lqi://toolchain` *(secrets automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `explore-quantum-info`, `discharge-sorry`, `epistemic-audit`.
 
 ### What Your AI Agent Can Do (Example Prompts)
@@ -328,7 +330,7 @@ This repository reflects three clearly separated layers of provenance:
 
 ## Documentation
 
-- [mcp/README.md](mcp/README.md) — MCP stdio & Streamable HTTP setup, 10 tools, 4 resources, 3 prompts, REST/SSE API, and sandbox guardrails.
+- [mcp/README.md](mcp/README.md) — MCP stdio & Streamable HTTP setup, 12 tools, 5 resources, 3 prompts, REST/SSE API, and sandbox guardrails.
 - [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous theorem-proving agents.
 - [AGENTS.md](AGENTS.md) — Developer & coding-agent quick workspace context.
 - [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md) — Drop-in portable AI agent skill.

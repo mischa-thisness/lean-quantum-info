@@ -32,11 +32,13 @@ Use this skill whenever the user wants to explore finite-dimensional quantum inf
 - **Preview before editing:** `lqi_write_module(path="...", mode="replace_text", old_text="...", new_text="...", dry_run=true)`
 - **Scaffold honest open theorems:** `lqi_append_theorem_stub(path="...", name="...", binders="...", statement="...")`
 - **Type-check or build:** `lqi_check_module(module="...")` / `lqi_run_build(target="physproof_closure")`
+- **Verified edit with automatic undo:** `lqi_write_module(..., verify_with_lean=true)` puts the old file back if Lean reports errors (`rolled_back: true`; `rollback_on_error=false` keeps a partial fix)
+- **Undo an earlier edit:** `lqi_list_backups(path="...")` then `lqi_restore_backup(stamp="...", path="...", dry_run=true)`; recent writes and builds are in the `lqi://history` resource
 
 ## Safety & Epistemic Guardrails
 
 - **Typed-Sorry-Over-Weakening:** Never weaken a theorem's statement or substitute vacuous `True` / `1 = 1` goals to silence Lean errors. `lqi_append_theorem_stub` screens out obvious vacuous statements (`True`, `True ∧ True`, `a = a`), but the screen is a heuristic: you are still responsible for a meaningful statement.
 - **False Statements Are Reported, Not Preserved:** If a sorried statement has a concrete counterexample, do not try to prove it and never restate it as an `axiom`; report the counterexample so the statement is corrected in a separate, flagged change.
-- **Preview Before Mutating:** Use `dry_run: true` on `lqi_write_module` before overwriting existing proofs, (the server always saves a backup of an existing file in `.lqi-mcp-backups/`).
+- **Preview Before Mutating:** Use `dry_run: true` on `lqi_write_module` before overwriting existing proofs (the server always saves a backup of an existing file in `.lqi-mcp-backups/`; `lqi_list_backups` and `lqi_restore_backup` use it to undo an edit).
 - **Respect Sandbox Boundaries:** Never attempt to bypass the repo-root `.lean` sandbox or modify `lean-toolchain`, `lakefile.lean`, or `lake-manifest.json` unless explicitly requested by the maintainer.
 - **Respect Local Lake Cache Checks:** Do not pass `force_run: true` to `lqi_check_module` or `lqi_run_build` when `.lake/packages` is missing unless the user wants Lake to download Mathlib over the network.

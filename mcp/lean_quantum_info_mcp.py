@@ -113,8 +113,15 @@ PROTECTED_WRITE_FILES = {
 }
 
 # Tools whose calls are appended to the audit log (JSON Lines, git-ignored with the backups).
-AUDITED_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")
+AUDITED_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_restore_backup", "lqi_run_build")
+# Tools that change files or run Lake; --read-only (agent_allow_writes=false) refuses them.
+WRITE_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_restore_backup", "lqi_run_build")
+BACKUP_DIR_REL = ".lqi-mcp-backups"
 AUDIT_LOG_REL = ".lqi-mcp-backups/audit.jsonl"
+# Backup folder names: UTC stamp with microseconds (older servers wrote seconds), optional -<n>.
+BACKUP_STAMP_RX = re.compile(r"^(\d{8}T\d{6})(\d{6})?Z(?:-(\d{1,6}))?$")
+MAX_BACKUP_LIST = 500
+HISTORY_RESOURCE_ENTRIES = 200
 # Who is calling, for the audit log: "stdio", or "http <client address>" (set per request thread).
 _REQUEST_CONTEXT = threading.local()
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
@@ -1672,7 +1679,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_write_module",
         "Safely Create or Edit a Lean Module",
-        "Create, overwrite, or surgically edit a .lean file strictly inside the repository sandbox with path-traversal protection, unified diff preview, mandatory backup of any existing file, dry_run support, and optional post-write Lean check. Destructive: overwrite replaces the whole file.",
+        "Create, overwrite, or surgically edit a .lean file strictly inside the repository sandbox with path-traversal protection, unified diff preview, mandatory backup of any existing file, dry_run support, and optional post-write Lean check that by default undoes the write if the file no longer compiles. Destructive: overwrite replaces the whole file; lqi_restore_backup undoes a write.",
         {
             "path": {"type": "string", "description": "Repo-relative .lean path or dot module name (must remain inside repository; cannot edit lakefile/manifest/toolchain/.git)."},
             "mode": {"type": "string", "enum": ["overwrite", "create", "replace_range", "replace_text"], "default": "overwrite"},
@@ -1683,7 +1690,8 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "end_line": {"type": "integer", "minimum": 1, "description": "1-indexed inclusive end line for mode='replace_range'."},
             "dry_run": {"type": "boolean", "default": False, "description": "Compute unified diff preview without modifying disk."},
             "create_backup": {"type": "boolean", "default": True, "description": "Deprecated and ignored: a timestamped backup is always saved inside .lqi-mcp-backups/ before an existing file is changed."},
-            "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing. The result's ok (and isError) then reflect the check: ok is true only if Lean ran, the file compiled and no declaration uses sorry; the file is written either way."},
+            "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing. The result's ok (and isError) then reflect the check: ok is true only if Lean ran, the file compiled and no declaration uses sorry."},
+            "rollback_on_error": {"type": "boolean", "description": "With verify_with_lean: if Lean checked the file and it did not compile, put the previous contents back (or remove a newly created file) and report rolled_back=true; the failed version is kept as failed_edit_backup_path. Defaults to true when verify_with_lean is set. A sorry warning, or a check that could not run, never rolls back. Set false to keep a partial fix to a file that already failed to compile."},
         },
         required=["path"],
         read_only=False,
@@ -1712,6 +1720,30 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         idempotent=False,
     ),
     _tool_spec(
+        "lqi_list_backups",
+        "List Saved Backups of Lean Modules",
+        "List the byte-exact copies the server saved in .lqi-mcp-backups/ before each write, stub append, rollback or restore (newest first), with stamp, file, size, SHA-256 and whether the file currently has the same contents. Use with lqi_restore_backup to undo an agent edit. Reads only the backup folder.",
+        {
+            "path": {"type": "string", "description": "Optional repo-relative .lean path or dot module name; only backups of this file are listed."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_BACKUP_LIST, "default": 50},
+        },
+        read_only=True,
+    ),
+    _tool_spec(
+        "lqi_restore_backup",
+        "Restore a Lean Module from a Backup",
+        "Put a file back to a copy saved in .lqi-mcp-backups/ (see lqi_list_backups), byte for byte. The current contents are backed up first, so a restore can itself be undone. Supports dry_run with a unified diff preview. Needs agent_allow_writes.",
+        {
+            "stamp": {"type": "string", "description": "Backup folder name from lqi_list_backups (e.g. '20261202T210642123456Z')."},
+            "path": {"type": "string", "description": "Repo-relative .lean path or dot module name of the file to restore."},
+            "dry_run": {"type": "boolean", "default": False, "description": "Show the diff from the current file to the backup without writing."},
+        },
+        required=["stamp", "path"],
+        read_only=False,
+        destructive=True,
+        idempotent=True,
+    ),
+    _tool_spec(
         "lqi_run_build",
         "Run Lake Build Target",
         "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, `declaration uses sorry` warning counts (sorry_warnings, sorry_free; ok reflects the exit code only), and clean toolchain checks. Runs Lake and Lean (code execution); force_run can make Lake download packages. Needs both agent_allow_writes and agent_allow_exec.",
@@ -1731,6 +1763,7 @@ RESOURCES_SPEC: List[Dict[str, Any]] = [
     {"uri": "lqi://overview", "name": "Repository Overview", "description": "Toolchain, library counts, declaration/sorry totals, and PhysProof closure health.", "mimeType": "application/json"},
     {"uri": "lqi://modules", "name": "Lean Module Index", "description": "All Lean 4 modules with lines, declarations, sorry counts, and imports.", "mimeType": "application/json"},
     {"uri": "lqi://sorrys", "name": "Lexical Sorry & Axiom Scan", "description": "Comment-aware lexical scan for sorry, admit, stop, axiom, and kernel escapes (a pre-check; `#print axioms` is authoritative).", "mimeType": "application/json"},
+    {"uri": "lqi://history", "name": "Agent Write & Build History", "description": f"The last {HISTORY_RESOURCE_ENTRIES} entries of .lqi-mcp-backups/audit.jsonl: which client wrote, restored, stubbed or built what, when, with file hashes and outcome (no file contents).", "mimeType": "application/json"},
     {"uri": "lqi://toolchain", "name": "Toolchain & Lake Manifest", "description": "lean-toolchain, lakefile libraries, Mathlib pin, local Lake readiness, and redacted MCP config.", "mimeType": "application/json"},
 ]
 
@@ -2695,14 +2728,46 @@ class LQIEngine:
             chk_ok, chk = self.tool_check_module({"module": rel_posix})
             payload["lean_check"] = chk
             # The caller asked for a verified edit: report failure (isError) unless Lean
-            # actually checked the file, it compiled and no declaration uses sorry. The
-            # write itself has happened either way (`written`, `backup_path`).
+            # actually checked the file, it compiled and no declaration uses sorry.
             verified = bool(chk_ok and chk.get("checked") and chk.get("ok"))
             payload["verified"] = verified
             payload["ok"] = verified
+            rollback = _parse_bool(args.get("rollback_on_error"), True)
+            payload["rolled_back"] = False
+            # Only a file Lean checked and found broken is undone. A sorry is an honest open
+            # goal (typed-sorry policy), and a check that did not run says nothing about the edit.
+            if rollback and chk.get("checked") is True and chk.get("compiled") is False:
+                payload.update(self._rollback_write(target, rel_posix, existed, old_bytes, new_bytes))
             return verified, payload
 
         return True, payload
+
+    def _rollback_write(self, target: Path, rel_posix: str, existed: bool, old_bytes: bytes, new_bytes: bytes) -> Dict[str, Any]:
+        """Undo a write whose Lean check failed: restore old_bytes, or remove a file the write created.
+
+        The failed version is saved as a backup first, so nothing the agent wrote is lost. If
+        the file changed again since the write (another client), it is left alone.
+        """
+        try:
+            current = target.read_bytes() if target.exists() else None
+        except OSError:
+            current = None
+        if current != new_bytes:
+            return {"rolled_back": False, "rollback_skipped": "file_changed_since_write"}
+        failed_rel = self._backup_file(rel_posix, new_bytes)
+        if existed:
+            with open(target, "wb") as fh:
+                fh.write(old_bytes)
+        else:
+            target.unlink()
+        self.events.publish("module_rolled_back", {"path": rel_posix, "module": module_name_from_rel(rel_posix), "removed": not existed})
+        return {
+            "rolled_back": True,
+            "removed_created_file": not existed,
+            "failed_edit_backup_path": failed_rel,
+            "hint": "Lean reported errors, so the previous contents were put back. The failed version is at "
+            "failed_edit_backup_path; pass rollback_on_error=false to keep a partial edit.",
+        }
 
     def tool_append_theorem_stub(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         if not self.writes_allowed():
@@ -2849,6 +2914,217 @@ class LQIEngine:
             "diff_preview": diff_preview,
         }
 
+    @staticmethod
+    def _stamp_sort_key(stamp: str) -> Tuple[str, int, int]:
+        m = BACKUP_STAMP_RX.match(stamp)
+        if not m:
+            return ("", 0, 0)
+        return (m.group(1), int(m.group(2) or 0), int(m.group(3) or 0))
+
+    @staticmethod
+    def _stamp_iso(stamp: str) -> Optional[str]:
+        m = BACKUP_STAMP_RX.match(stamp)
+        if not m:
+            return None
+        try:
+            dt = datetime.strptime(m.group(1) + (m.group(2) or "000000"), "%Y%m%dT%H%M%S%f")
+        except ValueError:
+            return None
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def _backup_source(self, stamp: str, rel_posix: str) -> Tuple[Optional[Path], Optional[str]]:
+        """The backup file for (stamp, file) as a regular, non-symlinked file inside .lqi-mcp-backups/."""
+        broot = self.repo_root / BACKUP_DIR_REL
+        node = broot
+        parts = [stamp] + rel_posix.split("/")
+        if node.is_symlink():
+            return None, "backup_path_escape_forbidden"
+        for part in parts:
+            node = node / part
+            if node.is_symlink():
+                return None, "backup_path_escape_forbidden"
+        if not node.is_file():
+            return None, "backup_not_found"
+        try:
+            if not _is_relative_to(node.resolve(strict=True), broot.resolve(strict=True)):
+                return None, "backup_path_escape_forbidden"
+        except OSError:
+            return None, "backup_not_found"
+        return node, None
+
+    def tool_list_backups(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        limit = _int_arg(args, "limit", 50, 1, MAX_BACKUP_LIST)
+        raw_path = str(args.get("path", "") or "").strip()
+        want: Optional[str] = None
+        if raw_path:
+            _, want, err = resolve_repo_path(self.repo_root, raw_path, require_lean=True)
+            if err or want is None:
+                return False, {"ok": False, "error": err or "invalid_path", "path": raw_path}
+
+        broot = self.repo_root / BACKUP_DIR_REL
+        found: List[Tuple[str, str, Path]] = []
+        if broot.is_dir() and not broot.is_symlink():
+            stamp_dirs = sorted(
+                (d for d in broot.iterdir() if BACKUP_STAMP_RX.match(d.name) and d.is_dir() and not d.is_symlink()),
+                key=lambda d: self._stamp_sort_key(d.name),
+                reverse=True,
+            )
+            for sdir in stamp_dirs:
+                if want is not None:
+                    bfile, berr = self._backup_source(sdir.name, want)
+                    if bfile is not None and berr is None:
+                        found.append((sdir.name, want, bfile))
+                else:
+                    files: List[Tuple[str, Path]] = []
+                    for dirpath, dirnames, filenames in os.walk(sdir):  # does not descend into symlinked dirs
+                        dirnames.sort()
+                        for fname in sorted(filenames):
+                            fpath = Path(dirpath) / fname
+                            if fname.endswith(".lean") and not fpath.is_symlink() and fpath.is_file():
+                                files.append((fpath.relative_to(sdir).as_posix(), fpath))
+                    found.extend((sdir.name, rel, fp) for rel, fp in files)
+                if len(found) > limit:
+                    break
+
+        truncated = len(found) > limit
+        current_hash: Dict[str, Optional[str]] = {}
+        backups: List[Dict[str, Any]] = []
+        for stamp, rel, bfile in found[:limit]:
+            if rel not in current_hash:
+                cur = self.repo_root / rel
+                try:
+                    current_hash[rel] = sha256_hex(cur.read_bytes()) if cur.is_file() else None
+                except OSError:
+                    current_hash[rel] = None
+            data = bfile.read_bytes()
+            digest = sha256_hex(data)
+            backups.append(
+                {
+                    "stamp": stamp,
+                    "saved_at": self._stamp_iso(stamp),
+                    "path": rel,
+                    "backup_path": bfile.relative_to(self.repo_root).as_posix(),
+                    "bytes": len(data),
+                    "sha256": digest,
+                    "current_exists": current_hash[rel] is not None,
+                    "matches_current": digest == current_hash[rel],
+                }
+            )
+        return True, {
+            "ok": True,
+            "backup_dir": BACKUP_DIR_REL,
+            "path_filter": want,
+            "count": len(backups),
+            "truncated": truncated,
+            "backups": backups,
+            "hint": "Undo an edit with lqi_restore_backup(stamp=..., path=...); try dry_run=true first.",
+        }
+
+    def tool_restore_backup(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not self.writes_allowed():
+            return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
+
+        stamp = str(args.get("stamp", "") or "").strip()
+        if not BACKUP_STAMP_RX.match(stamp):
+            return False, {"ok": False, "error": "invalid_backup_stamp", "stamp": stamp[:100], "hint": "Use a stamp from lqi_list_backups."}
+        raw_path = str(args.get("path", "") or "").strip()
+        target, rel_posix, err = resolve_repo_path(self.repo_root, raw_path, require_lean=True, for_write=True)
+        if err or target is None or rel_posix is None:
+            return False, {"ok": False, "error": err or "invalid_path", "path": raw_path}
+        bfile, berr = self._backup_source(stamp, rel_posix)
+        if berr or bfile is None:
+            return False, {"ok": False, "error": berr or "backup_not_found", "stamp": stamp, "path": rel_posix}
+        dry_run = bool(args.get("dry_run", False))
+
+        data = bfile.read_bytes()
+        existed = target.exists()
+        cur = target.read_bytes() if existed else b""
+        restored_from = bfile.relative_to(self.repo_root).as_posix()
+        base: Dict[str, Any] = {
+            "path": rel_posix,
+            "module": module_name_from_rel(rel_posix),
+            "stamp": stamp,
+            "restored_from": restored_from,
+            "dry_run": dry_run,
+        }
+        if existed and cur == data:
+            return True, dict(base, ok=True, restored=False, already_current=True, sha256_after=sha256_hex(data))
+
+        old_text, _ = decode_source(cur)
+        new_text, _ = decode_source(data)
+        diff_lines = list(
+            difflib.unified_diff(
+                old_text.splitlines(keepends=True),
+                new_text.splitlines(keepends=True),
+                fromfile=f"a/{rel_posix}",
+                tofile=f"b/{rel_posix}",
+                n=3,
+            )
+        )
+        diff_preview = "".join(diff_lines)
+        if len(diff_preview) > 8000:
+            diff_preview = diff_preview[:7960] + "\n... [diff truncated]\n"
+        lines_added, lines_removed = diff_line_stats(diff_lines)
+
+        backup_rel: Optional[str] = None
+        if not dry_run:
+            # Back up what is there now, so the restore itself can be undone.
+            if existed:
+                backup_rel = self._backup_file(rel_posix, cur)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "wb") as fh:  # byte-exact: the backup keeps its own line endings
+                fh.write(data)
+            self.events.publish(
+                "module_restored",
+                {"path": rel_posix, "module": module_name_from_rel(rel_posix), "stamp": stamp, "created": not existed},
+            )
+        return True, dict(
+            base,
+            ok=True,
+            restored=not dry_run,
+            already_current=False,
+            created=not existed,
+            bytes=len(data),
+            lines_added=lines_added,
+            lines_removed=lines_removed,
+            sha256_before=sha256_hex(cur) if existed else None,
+            sha256_after=sha256_hex(data),
+            backup_path=backup_rel,
+            diff_preview=diff_preview,
+        )
+
+    def audit_history(self, limit: int = HISTORY_RESOURCE_ENTRIES) -> Dict[str, Any]:
+        """The newest ``limit`` audit.jsonl entries (oldest first), read from the end of the file."""
+        log_file = self.repo_root / AUDIT_LOG_REL
+        enabled = bool(self.writes_allowed() and self.config.get("agent_audit_log", True))
+        entries: List[Dict[str, Any]] = []
+        try:
+            if log_file.is_file() and not log_file.is_symlink():
+                with open(log_file, "rb") as fh:
+                    fh.seek(0, os.SEEK_END)
+                    size = fh.tell()
+                    tail_bytes = min(size, 2 * 1024 * 1024)
+                    fh.seek(size - tail_bytes)
+                    tail = fh.read().decode("utf-8", errors="replace").splitlines()
+                if tail_bytes < size and tail:
+                    tail = tail[1:]  # first line may be cut in half
+                for ln in tail[-limit:]:
+                    try:
+                        row = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        entries.append(row)
+        except OSError as exc:
+            return {"ok": False, "error": "audit_log_unreadable", "detail": self._error_detail(exc), "audit_log": AUDIT_LOG_REL}
+        return {
+            "ok": True,
+            "audit_log": AUDIT_LOG_REL,
+            "logging_enabled": enabled,
+            "count": len(entries),
+            "entries": entries,
+        }
+
     def tool_run_build(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         if not self.writes_allowed():
             return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
@@ -2959,6 +3235,8 @@ class LQIEngine:
             "lqi_check_module": lambda: self.tool_check_module(a),
             "lqi_write_module": lambda: self.tool_write_module(a),
             "lqi_append_theorem_stub": lambda: self.tool_append_theorem_stub(a),
+            "lqi_list_backups": lambda: self.tool_list_backups(a),
+            "lqi_restore_backup": lambda: self.tool_restore_backup(a),
             "lqi_run_build": lambda: self.tool_run_build(a),
         }
         fn = dispatch.get(name)
@@ -3001,6 +3279,9 @@ class LQIEngine:
             "lines_added": payload.get("lines_added"),
             "lines_removed": payload.get("lines_removed"),
             "backup_path": payload.get("backup_path"),
+            "restored_from": payload.get("restored_from"),
+            "rolled_back": payload.get("rolled_back"),
+            "failed_edit_backup_path": payload.get("failed_edit_backup_path"),
             "targets": payload.get("targets"),
             "exit_code": payload.get("exit_code"),
         }
@@ -3053,6 +3334,8 @@ class LQIEngine:
         if uri == "lqi://sorrys":
             _, data = self.tool_audit_sorrys_and_axioms({"include_escapes": True})
             return True, "application/json", json.dumps(data, indent=2)
+        if uri == "lqi://history":
+            return True, "application/json", json.dumps(self.audit_history(HISTORY_RESOURCE_ENTRIES), indent=2)
         if uri == "lqi://toolchain":
             tc = inspect_toolchain_info(self.repo_root)
             tc["mcp_config"] = self.public_config()
@@ -3370,6 +3653,9 @@ def build_openapi_spec(host: str, port: int) -> Dict[str, Any]:
             },
             "/api/v1/toolchain": {
                 "get": {"summary": "Toolchain, Mathlib pin, and redacted MCP config", "responses": {"200": {"description": "Toolchain JSON"}}}
+            },
+            "/api/v1/history": {
+                "get": {"summary": "Recent agent writes, restores and builds from the audit log (lqi://history)", "responses": {"200": {"description": "Audit history JSON"}}}
             },
             "/api/v1/events": {
                 "get": {"summary": "Live Server-Sent Events (SSE) stream", "responses": {"200": {"description": "text/event-stream"}}}
@@ -3782,6 +4068,10 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, json.loads(txt))
             return
 
+        if path == "/api/v1/history":
+            self._send_json(200, engine.audit_history(HISTORY_RESOURCE_ENTRIES))
+            return
+
         self._send_json(404, {"ok": False, "error": "not_found", "path": path})
 
     def _do_delete(self) -> None:
@@ -4056,7 +4346,7 @@ def locally_blocked_tool_call(engine: LQIEngine, line: str) -> bool:
     """
     blocked: Set[str] = set()
     if not engine.writes_allowed():
-        blocked |= {"lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build"}
+        blocked |= set(WRITE_TOOLS)
     if not engine.exec_allowed():
         blocked |= {"lqi_check_module", "lqi_run_build"}
     if not blocked:
@@ -4289,7 +4579,7 @@ def run_self_test(repo_root: Path) -> int:
 
         tools_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
         tools_list = (tools_r or {}).get("result", {}).get("tools", [])
-        check("tools/list has 10 tools with annotations", len(tools_list) == 10 and all("annotations" in t for t in tools_list))
+        check("tools/list has 12 tools with annotations", len(tools_list) == 12 and all("annotations" in t for t in tools_list))
         ann = {t["name"]: t.get("annotations", {}) for t in tools_list}
         check(
             "tool annotations state side effects (check/build run code, write is destructive)",
@@ -4298,13 +4588,15 @@ def run_self_test(repo_root: Path) -> int:
             and ann.get("lqi_run_build", {}).get("openWorldHint") is True
             and ann.get("lqi_write_module", {}).get("destructiveHint") is True
             and ann.get("lqi_write_module", {}).get("idempotentHint") is False
-            and all(ann.get(n, {}).get("readOnlyHint") is False for n in ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")),
+            and ann.get("lqi_restore_backup", {}).get("destructiveHint") is True
+            and ann.get("lqi_list_backups", {}).get("readOnlyHint") is True
+            and all(ann.get(n, {}).get("readOnlyHint") is False for n in WRITE_TOOLS),
             str({n: ann.get(n) for n in ("lqi_check_module", "lqi_write_module", "lqi_run_build")}),
         )
 
         res_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
         res_list = (res_r or {}).get("result", {}).get("resources", [])
-        check("resources/list has 4 resources", len(res_list) == 4)
+        check("resources/list has 5 resources", len(res_list) == 5)
         for rspec in res_list:
             rr = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": rspec["uri"]}})
             check(f"resources/read {rspec['uri']}", bool(rr and "result" in rr and rr["result"]["contents"]))
@@ -4496,7 +4788,9 @@ def run_self_test(repo_root: Path) -> int:
             and locally_blocked_tool_call(noexec_engine, "[" + _call("lqi_run_build") + "]")
             and not locally_blocked_tool_call(noexec_engine, _call("lqi_write_module"))
             and not locally_blocked_tool_call(noexec_engine, json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
-            and locally_blocked_tool_call(ro_engine, _call("lqi_write_module")),
+            and locally_blocked_tool_call(ro_engine, _call("lqi_write_module"))
+            and locally_blocked_tool_call(ro_engine, _call("lqi_restore_backup"))
+            and not locally_blocked_tool_call(ro_engine, _call("lqi_list_backups")),
         )
 
     # 1b. The lexical audit counts `stop` (it discards the rest of a proof) as sorry-like.
@@ -4820,6 +5114,62 @@ def run_self_test(repo_root: Path) -> int:
         )
         check("lqi_write_module backs up even with create_backup=false", ok_nb2 and bool(res_nb2.get("backup_path")), str(res_nb2.get("backup_path")))
 
+        # Backups can be listed and restored (an undo), and every restore is itself undoable.
+        scratch_file = ws / "QuantumInfo" / "Scratch.lean"
+        ok_lb, lb = ws_engine.execute_tool("lqi_list_backups", {"path": "QuantumInfo.Scratch"})
+        lb_rows = lb.get("backups", []) if ok_lb else []
+        check(
+            "lqi_list_backups lists a file's backups newest first with hashes",
+            len(lb_rows) >= 3
+            and all(r["path"] == "QuantumInfo/Scratch.lean" and len(r["sha256"]) == 64 and r["current_exists"] for r in lb_rows)
+            and [r["stamp"] for r in lb_rows] == sorted((r["stamp"] for r in lb_rows), key=LQIEngine._stamp_sort_key, reverse=True)
+            and lb_rows[0]["backup_path"] == res_nb2.get("backup_path"),
+            str(lb)[:400],
+        )
+        ok_lall, lall = ws_engine.execute_tool("lqi_list_backups", {"limit": 2})
+        check("lqi_list_backups without a path lists all files and honours limit", ok_lall and lall.get("count") == 2 and lall.get("truncated") is True, str(lall)[:300])
+        oldest = lb_rows[-1] if lb_rows else {"stamp": "", "backup_path": "missing"}
+        before_restore = scratch_file.read_bytes()
+        ok_rd, rd = ws_engine.execute_tool("lqi_restore_backup", {"stamp": oldest["stamp"], "path": "QuantumInfo/Scratch.lean", "dry_run": True})
+        check(
+            "lqi_restore_backup dry_run previews without writing",
+            ok_rd and rd.get("restored") is False and bool(rd.get("diff_preview")) and scratch_file.read_bytes() == before_restore,
+            str(rd)[:300],
+        )
+        ok_rs, rs = ws_engine.execute_tool("lqi_restore_backup", {"stamp": oldest["stamp"], "path": "QuantumInfo/Scratch.lean"})
+        check(
+            "lqi_restore_backup restores byte-exact and backs up the replaced contents",
+            ok_rs and rs.get("restored") is True
+            and scratch_file.read_bytes() == (ws / oldest["backup_path"]).read_bytes()
+            and bool(rs.get("backup_path")) and (ws / str(rs.get("backup_path"))).read_bytes() == before_restore,
+            str(rs)[:300],
+        )
+        ok_rs2, rs2 = ws_engine.execute_tool("lqi_restore_backup", {"stamp": oldest["stamp"], "path": "QuantumInfo/Scratch.lean"})
+        check("lqi_restore_backup is a no-op when the file already matches", ok_rs2 and rs2.get("already_current") is True and not rs2.get("backup_path"), str(rs2)[:300])
+        undo_stamp = (str(rs.get("backup_path") or "").split("/") + ["", ""])[1]  # .lqi-mcp-backups/<stamp>/...
+        ok_undo, _ = ws_engine.execute_tool("lqi_restore_backup", {"stamp": undo_stamp, "path": "QuantumInfo/Scratch.lean"})
+        check("a restore can itself be undone", ok_undo and scratch_file.read_bytes() == before_restore)
+        for label, bad_args, want_err in (
+            ("traversal in stamp", {"stamp": "../QuantumInfo", "path": "QuantumInfo/Scratch.lean"}, "invalid_backup_stamp"),
+            ("traversal in path", {"stamp": oldest["stamp"], "path": "../escape.lean"}, "path_traversal_forbidden"),
+            ("protected target", {"stamp": oldest["stamp"], "path": "lakefile.lean"}, "protected_file_forbidden"),
+            ("unknown stamp", {"stamp": "20000101T000000Z", "path": "QuantumInfo/Scratch.lean"}, "backup_not_found"),
+        ):
+            ok_bad_r, bad_r = ws_engine.execute_tool("lqi_restore_backup", bad_args)
+            check(f"lqi_restore_backup rejects {label}", (not ok_bad_r) and bad_r.get("error") == want_err, str(bad_r))
+        ok_ro_r, ro_r = LQIEngine(dict(ws_cfg, agent_allow_writes=False)).execute_tool(
+            "lqi_restore_backup", {"stamp": oldest["stamp"], "path": "QuantumInfo/Scratch.lean"}
+        )
+        check("lqi_restore_backup needs writes", (not ok_ro_r) and ro_r.get("error") == "writes_disabled" and scratch_file.read_bytes() == before_restore)
+        _, _, hist_txt = ws_engine.read_resource("lqi://history")
+        hist = json.loads(hist_txt)
+        check(
+            "lqi://history shows restores with their source backup",
+            hist.get("ok") is True
+            and any(e.get("tool") == "lqi_restore_backup" and e.get("restored_from") == oldest["backup_path"] for e in hist.get("entries", [])),
+            str(hist.get("entries", [])[-2:])[:400],
+        )
+
         # UTF-8 end to end over a real stdio pipe, without UTF-8 mode: on Windows the
         # pipe would otherwise be decoded with the ANSI code page (cp1252).
         uni_src = "theorem ρ_tensor_demo (x : ℝ) : x = x := rfl -- ⊗ 𝐃 Sᵥₙ\n"
@@ -4911,8 +5261,10 @@ def run_self_test(repo_root: Path) -> int:
             "sorry": (False, {"ok": False, "checked": True, "compiled": True, "sorry_free": False, "sorry_warnings": 1}),
             "clean": (True, {"ok": True, "checked": True, "compiled": True, "sorry_free": True}),
         }
+        verify_file = ws / "QuantumInfo" / "Verify.lean"
         for case, fake in fake_results.items():
             ws_engine.tool_check_module = lambda _args, _fake=fake: _fake  # type: ignore[method-assign]
+            pre_bytes = verify_file.read_bytes()
             v_ok, v_res = ws_engine.execute_tool(
                 "lqi_write_module",
                 {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": f"-- {case}\n", "verify_with_lean": True},
@@ -4923,6 +5275,40 @@ def run_self_test(repo_root: Path) -> int:
                 and v_res.get("written") is True,
                 str({k: v_res.get(k) for k in ("ok", "verified", "written")}),
             )
+            if case == "failed":
+                failed_copy = ws / str(v_res.get("failed_edit_backup_path") or "missing")
+                check(
+                    "verify_with_lean rolls back a write that does not compile and keeps the failed version",
+                    v_res.get("rolled_back") is True and verify_file.read_bytes() == pre_bytes
+                    and failed_copy.is_file() and failed_copy.read_bytes() == b"-- failed\n",
+                    str({k: v_res.get(k) for k in ("rolled_back", "rollback_skipped", "failed_edit_backup_path")}),
+                )
+            else:
+                check(
+                    f"verify_with_lean keeps a write that compiles ({case})",
+                    v_res.get("rolled_back") is False and verify_file.read_bytes() == f"-- {case}\n".encode("utf-8"),
+                )
+            if case == "failed":
+                k_ok, k_res = ws_engine.execute_tool(
+                    "lqi_write_module",
+                    {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": "-- keep\n", "verify_with_lean": True, "rollback_on_error": False},
+                )
+                check(
+                    "rollback_on_error=false keeps a failing write",
+                    (not k_ok) and k_res.get("rolled_back") is False and verify_file.read_bytes() == b"-- keep\n",
+                )
+                ws_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": pre_bytes.decode("utf-8")})
+                n_ok, n_res = ws_engine.execute_tool(
+                    "lqi_write_module",
+                    {"path": "QuantumInfo/VerifyNew.lean", "mode": "create", "content": "-- broken\n", "verify_with_lean": True},
+                )
+                check(
+                    "rollback removes a newly created file that does not compile",
+                    (not n_ok) and n_res.get("rolled_back") is True and n_res.get("removed_created_file") is True
+                    and not (ws / "QuantumInfo" / "VerifyNew.lean").exists()
+                    and (ws / str(n_res.get("failed_edit_backup_path") or "missing")).is_file(),
+                    str(n_res)[:300],
+                )
             rpc = ws_engine.handle_rpc(
                 {
                     "jsonrpc": "2.0",
@@ -4935,6 +5321,21 @@ def run_self_test(repo_root: Path) -> int:
                 }
             )
             check(f"verify_with_lean sets isError on tools/call ({case})", bool(rpc) and rpc["result"]["isError"] is (not fake[0]))
+
+        def _racing_check(_args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+            verify_file.write_bytes(b"-- someone else\n")
+            return fake_results["failed"]
+
+        ws_engine.tool_check_module = _racing_check  # type: ignore[method-assign]
+        _, race_res = ws_engine.execute_tool(
+            "lqi_write_module", {"path": "QuantumInfo/Verify.lean", "mode": "overwrite", "content": "-- mine\n", "verify_with_lean": True}
+        )
+        check(
+            "rollback leaves alone a file that changed again during the check",
+            race_res.get("rolled_back") is False and race_res.get("rollback_skipped") == "file_changed_since_write"
+            and verify_file.read_bytes() == b"-- someone else\n",
+            str({k: race_res.get(k) for k in ("rolled_back", "rollback_skipped")}),
+        )
         del ws_engine.tool_check_module
 
         # lqi_check_module against simulated Lean output: in-file escapes block ok, and the
