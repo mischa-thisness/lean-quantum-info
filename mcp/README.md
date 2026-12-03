@@ -98,9 +98,9 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 | `lqi_read_module` | Yes | Read a module by dot name (e.g. `QuantumInfo.Finite.MState`) or relative `.lean` path, sliced by line range or extracted by exact `declaration` name |
 | `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive epistemic scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
 | `lqi_import_graph` | Yes | Compute direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid `flowchart LR` rendering |
-| `lqi_check_module` | Yes | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status) |
+| `lqi_check_module` | No (runs Lean) | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status) |
 | `lqi_write_module` | No | Safely create, overwrite, or surgically edit (`replace_text` / `replace_range`) a `.lean` module inside the repo sandbox with `dry_run` diff preview, automatic `.lqi-mcp-backups/` backup, and optional post-write Lean check |
-| `lqi_append_theorem_stub` | No | Append a properly typed `theorem` or `lemma` stub ending in `sorry`, enforcing **typed-sorry-over-weakening** (rejects vacuous `True`, `1 = 1`, etc. and duplicate names) |
+| `lqi_append_theorem_stub` | No | Append a properly typed `theorem` or `lemma` stub ending in `sorry`, backing up the file first. Rejects duplicate names, statements or binders that span lines or contain `:=`, comments, `#` commands or command keywords, and (by a heuristic screen, not a proof) obvious vacuous statements such as `True`, `True ∧ True` or `a = a` |
 | `lqi_run_build` | No | Trigger `lake build <target>` (including shortcut `target: "physproof_closure"`, which builds the `QuantumInfo.PhysProof` aggregator) with timeout and root-vs-cascade (`bad import`) error breakdown |
 
 ### 4 Live Resources (`resources/read`)
@@ -174,6 +174,7 @@ Optional runtime config lives outside the repo in `config.json` in the per-OS co
 | `repo_root` | `LQI_REPO_ROOT` | Auto-detected | Repository root enforced by path sandbox |
 | `agent_mcp_enabled` | `LQI_MCP_ENABLED` | `true` | Master kill switch (`false` returns `503` on HTTP / error on stdio) |
 | `agent_allow_writes` | `LQI_ALLOW_WRITES` | `true` (stdio), `false` (`--http`) | Gate for `lqi_write_module`, `lqi_append_theorem_stub`, `lqi_run_build` (`--read-only` forces it off, `--allow-writes` forces it on) |
+| `agent_allow_exec` | `LQI_ALLOW_EXEC` | `true` | Gate for every tool that starts Lean or Lake: `lqi_check_module`, `lqi_run_build` (which also needs writes) and `verify_with_lean`. Lean elaborates the lakefile and the target file, which can run code. `--read-only` forces it off |
 | `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | HTTP bearer secret. If empty, the token file is used; it is generated on the first `--http` start if missing |
 | `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `http-token` next to `config.json` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
 | `agent_allowed_hosts` | `LQI_MCP_ALLOWED_HOSTS` (comma-separated) | `[]` | Extra `Host` header values to accept, e.g. a reverse proxy's name (`name` for any port, `name:port` for one). `127.0.0.1`, `localhost` and `[::1]` with the server's port are always accepted |

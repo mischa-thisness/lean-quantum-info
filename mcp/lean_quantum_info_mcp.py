@@ -125,6 +125,20 @@ SAFE_TARGET_RX = re.compile(r"^[A-Za-z0-9_.\-/: ]+$")
 SAFE_LEAN_FLAG_RX = re.compile(r"^(?:-D[A-Za-z0-9_.]+=(?:true|false|\d+)|--json|--tstack=\d+)$")
 VALID_LEAN_IDENT_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
 
+# Tokens that could end the stub's statement or binders and start a new Lean command
+# (or a comment that hides the rest of the stub). Lean resumes at the next command
+# after a parse error, so a statement like `P := rfl #eval ...` would run code.
+STUB_FORBIDDEN_TOKEN_RX = re.compile(
+    r":=|--|/-|-/|@\[|#[A-Za-z_]|(?<![\w.'])(?:"
+    r"theorem|lemma|def|example|instance|abbrev|axiom|opaque|structure|class|inductive|"
+    r"macro|macro_rules|syntax|elab|elab_rules|notation|infix|infixl|infixr|prefix|postfix|"
+    r"initialize|builtin_initialize|run_cmd|run_elab|run_meta|set_option|attribute|"
+    r"namespace|section|end|variable|universe|import|deriving|mutual|where|"
+    r"private|protected|noncomputable|unsafe|partial|export|omit|include|declare_syntax_cat"
+    r")(?![\w'!?])"
+)
+
+# Heuristic vacuity screen for lqi_append_theorem_stub (not a decision procedure).
 TRIVIAL_STATEMENTS_NORM = {
     "true",
     "1=1",
@@ -320,6 +334,11 @@ def load_runtime_config(
     In HTTP mode writes default to OFF: writing a .lean file and then checking or
     building it runs arbitrary code (#eval), so a network-reachable server only
     allows it when agent_allow_writes / LQI_ALLOW_WRITES / --allow-writes says so.
+
+    agent_allow_exec (LQI_ALLOW_EXEC, default true) gates every tool that starts Lean
+    or Lake (lqi_check_module, lqi_run_build, post-write verification). Lean
+    elaborates the lakefile and the target file, both of which can run code, so
+    --read-only turns it off together with writes.
     """
     cfg_file = config_path if config_path is not None else default_config_path()
     data: Dict[str, Any] = {}
@@ -343,6 +362,10 @@ def load_runtime_config(
     allow_writes = _parse_bool(data.get("agent_allow_writes", writes_default), writes_default)
     if "LQI_ALLOW_WRITES" in os.environ:
         allow_writes = _parse_bool(os.environ["LQI_ALLOW_WRITES"], allow_writes)
+
+    allow_exec = _parse_bool(data.get("agent_allow_exec", True), True)
+    if "LQI_ALLOW_EXEC" in os.environ:
+        allow_exec = _parse_bool(os.environ["LQI_ALLOW_EXEC"], allow_exec)
 
     token = str(data.get("agent_remote_token", "") or "").strip()
     if "LQI_MCP_TOKEN" in os.environ:
@@ -378,6 +401,7 @@ def load_runtime_config(
         "config_path": str(cfg_file),
         "agent_mcp_enabled": mcp_enabled,
         "agent_allow_writes": allow_writes,
+        "agent_allow_exec": allow_exec,
         "agent_remote_token": token,
         "agent_remote_token_file": str(token_file),
         "agent_allowed_hosts": allowed_hosts,
@@ -1360,7 +1384,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_check_module",
         "Type-Check Lean Module with Lake",
-        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status.",
+        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status. Not read-only: Lean elaborates the lakefile and the file, which can run code (#eval, IO), and force_run can make Lake download packages. Disabled by --read-only / agent_allow_exec=false.",
         {
             "module": {"type": "string", "description": "Lean module name or relative .lean path."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 600, "default": 120},
@@ -1368,12 +1392,15 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "force_run": {"type": "boolean", "default": False, "description": "Attempt to run lake even if .lake/packages cache is missing."},
         },
         required=["module"],
-        read_only=True,
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=True,
     ),
     _tool_spec(
         "lqi_write_module",
         "Safely Create or Edit a Lean Module",
-        "Create, overwrite, or surgically edit a .lean file strictly inside the repository sandbox with path-traversal protection, unified diff preview, automatic backup, dry_run support, and optional post-write Lean check.",
+        "Create, overwrite, or surgically edit a .lean file strictly inside the repository sandbox with path-traversal protection, unified diff preview, mandatory backup of any existing file, dry_run support, and optional post-write Lean check. Destructive: overwrite replaces the whole file.",
         {
             "path": {"type": "string", "description": "Repo-relative .lean path or dot module name (must remain inside repository; cannot edit lakefile/manifest/toolchain/.git)."},
             "mode": {"type": "string", "enum": ["overwrite", "create", "replace_range", "replace_text"], "default": "overwrite"},
@@ -1383,27 +1410,27 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "start_line": {"type": "integer", "minimum": 1, "description": "1-indexed start line for mode='replace_range'."},
             "end_line": {"type": "integer", "minimum": 1, "description": "1-indexed inclusive end line for mode='replace_range'."},
             "dry_run": {"type": "boolean", "default": False, "description": "Compute unified diff preview without modifying disk."},
-            "create_backup": {"type": "boolean", "default": True, "description": "Save a timestamped backup inside .lqi-mcp-backups/ before overwriting."},
+            "create_backup": {"type": "boolean", "default": True, "description": "Deprecated and ignored: a timestamped backup is always saved inside .lqi-mcp-backups/ before an existing file is changed."},
             "verify_with_lean": {"type": "boolean", "default": False, "description": "Run lqi_check_module immediately after writing."},
         },
         required=["path"],
         read_only=False,
-        destructive=False,
-        idempotent=True,
+        destructive=True,
+        idempotent=False,
     ),
     _tool_spec(
         "lqi_append_theorem_stub",
         "Append Typed Theorem or Lemma Stub",
-        "Append a properly typed theorem/lemma stub ending in `sorry` to a target or scratch .lean file, enforcing typed-sorry-over-weakening (rejects vacuous statements like True or 1 = 1).",
+        "Append a properly typed theorem/lemma stub ending in `sorry` to a target or scratch .lean file (backing up an existing file first). A heuristic screen rejects obvious vacuous statements (True, True ∧ True, a = a); it does not prove a statement is meaningful. Statement and binders must be single-line and may not contain `:=`, comments, `#` commands or command keywords.",
         {
             "path": {"type": "string", "description": "Target .lean path or scratch file inside repo (e.g. 'QuantumInfo/Scratch/MyLemma.lean')."},
             "name": {"type": "string", "description": "Valid Lean declaration identifier (e.g. 'my_entropy_bound')."},
             "kind": {"type": "string", "enum": ["theorem", "lemma"], "default": "theorem"},
-            "binders": {"type": "string", "description": "Optional typeclass/variable binders (e.g. '{d : Type*} [Fintype d] [DecidableEq d] (ρ : MState d)')."},
-            "statement": {"type": "string", "description": "Non-trivial Prop statement (type after `:`)."},
-            "docstring": {"type": "string", "description": "Optional mathematical docstring placed in `/-- ... -/`."},
+            "binders": {"type": "string", "description": "Optional single-line typeclass/variable binders (e.g. '{d : Type*} [Fintype d] [DecidableEq d] (ρ : MState d)')."},
+            "statement": {"type": "string", "description": "Non-trivial single-line Prop statement (type after `:`)."},
+            "docstring": {"type": "string", "description": "Optional mathematical docstring placed in `/-- ... -/` (may not contain `/-` or `-/`)."},
             "namespace": {"type": "string", "description": "Optional namespace wrapper."},
-            "imports": {"type": "array", "items": {"type": "string"}, "description": "Optional import lines used when creating a new file."},
+            "imports": {"type": "array", "items": {"type": "string"}, "description": "Optional module names to import when creating a new file (e.g. 'Mathlib')."},
             "create_if_missing": {"type": "boolean", "default": True},
             "dry_run": {"type": "boolean", "default": False},
         },
@@ -1415,7 +1442,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_run_build",
         "Run Lake Build Target",
-        "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, and clean toolchain checks.",
+        "Trigger 'lake build <target>' (or target='physproof_closure' to build the QuantumInfo.PhysProof aggregator of the modules PhysProof imports) with timeout, structured root-vs-cascade error counts, and clean toolchain checks. Runs Lake and Lean (code execution); force_run can make Lake download packages. Needs both agent_allow_writes and agent_allow_exec.",
         {
             "target": {"type": "string", "description": "Optional Lake build target (e.g. 'QuantumInfo.Finite.Entropy.SSA' or 'physproof_closure'; empty builds default target)."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
@@ -1424,6 +1451,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         read_only=False,
         destructive=False,
         idempotent=True,
+        open_world=True,
     ),
 ]
 
@@ -1464,6 +1492,39 @@ PROMPTS_SPEC: List[Dict[str, Any]] = [
 # Core Engine (Tool Execution, Resource Read, Prompt Generation, JSON-RPC 2.0)
 # ---------------------------------------------------------------------------
 
+def statement_looks_vacuous(statement: str) -> bool:
+    """Heuristic screen for placeholder statements; it catches common forms, not every vacuous Prop.
+
+    Flags `True`, `False`, `sorry`, Boolean combinations of `True`/`False`, and `a = a`
+    (both sides textually equal after whitespace and outer parentheses are removed).
+    """
+    norm = re.sub(r"\s+", "", statement).lower()
+
+    def strip_parens(t: str) -> str:
+        while len(t) >= 2 and t[0] == "(" and t[-1] == ")":
+            depth = 0
+            balanced = True
+            for i, ch in enumerate(t):
+                depth += 1 if ch == "(" else -1 if ch == ")" else 0
+                if depth == 0 and i < len(t) - 1:
+                    balanced = False
+                    break
+            if not balanced:
+                break
+            t = t[1:-1]
+        return t
+
+    norm = strip_parens(norm)
+    if norm in TRIVIAL_STATEMENTS_NORM or norm in ("sorry", "false"):
+        return True
+    if norm and re.fullmatch(r"(?:true|false|[()∧∨→↔¬]|/\\|\\/|->|<->)+", norm):
+        return True
+    sides = re.split(r"(?<![<>!≠=:])=(?![=>])", norm)
+    if len(sides) == 2 and sides[0] and strip_parens(sides[0]) == strip_parens(sides[1]):
+        return True
+    return False
+
+
 class LQIEngine:
     def __init__(
         self,
@@ -1479,6 +1540,10 @@ class LQIEngine:
 
     def writes_allowed(self) -> bool:
         return bool(self.config.get("agent_allow_writes", True))
+
+    def exec_allowed(self) -> bool:
+        """Whether tools may start Lean/Lake, which runs code from the lakefile and .lean files."""
+        return bool(self.config.get("agent_allow_exec", True))
 
     # --- Tool Implementations ---
 
@@ -1557,6 +1622,7 @@ class LQIEngine:
             "agent_guardrails": {
                 "agent_mcp_enabled": self.is_mcp_enabled(),
                 "agent_allow_writes": self.writes_allowed(),
+                "agent_allow_exec": self.exec_allowed(),
             },
         }
 
@@ -1932,6 +1998,14 @@ class LQIEngine:
         return True, payload
 
     def tool_check_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not self.exec_allowed():
+            return False, {
+                "ok": False,
+                "checked": False,
+                "error": "exec_disabled",
+                "hint": "lqi_check_module runs Lean, which executes code from the lakefile and the file. "
+                "Enable agent_allow_exec or LQI_ALLOW_EXEC=1 (and do not pass --read-only).",
+            }
         mod_ref = str(args.get("module", "") or "").strip()
         target, rel_posix, err = resolve_repo_path(self.repo_root, mod_ref, require_lean=True, for_write=False)
         if err or target is None or rel_posix is None:
@@ -2012,6 +2086,14 @@ class LQIEngine:
                 "timeout_seconds": timeout_s,
             }
 
+    def _backup_file(self, rel_posix: str, old_bytes: bytes) -> str:
+        """Save a byte-exact copy of a file under .lqi-mcp-backups/<UTC stamp>/ and return its repo path."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        bfile = self.repo_root / ".lqi-mcp-backups" / stamp / rel_posix
+        bfile.parent.mkdir(parents=True, exist_ok=True)
+        bfile.write_bytes(old_bytes)
+        return bfile.relative_to(self.repo_root).as_posix()
+
     def tool_write_module(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         if not self.writes_allowed():
             return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
@@ -2023,7 +2105,7 @@ class LQIEngine:
 
         mode = str(args.get("mode", "overwrite") or "overwrite")
         dry_run = bool(args.get("dry_run", False))
-        create_backup = bool(args.get("create_backup", True))
+        # Backups are mandatory: `create_backup` is still accepted for compatibility but ignored.
         verify_lean = bool(args.get("verify_with_lean", False))
 
         existed = target.exists()
@@ -2088,13 +2170,8 @@ class LQIEngine:
         backup_rel: Optional[str] = None
         bytes_written = 0
         if not dry_run:
-            if existed and create_backup:
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                bdir = self.repo_root / ".lqi-mcp-backups" / stamp
-                bfile = bdir / rel_posix
-                bfile.parent.mkdir(parents=True, exist_ok=True)
-                bfile.write_bytes(old_bytes)  # byte-exact copy of the original
-                backup_rel = bfile.relative_to(self.repo_root).as_posix()
+            if existed:
+                backup_rel = self._backup_file(rel_posix, old_bytes)
 
             target.parent.mkdir(parents=True, exist_ok=True)
             bytes_written = write_source(target, new_content, eol)
@@ -2151,8 +2228,7 @@ class LQIEngine:
         if not statement:
             return False, {"ok": False, "error": "empty_statement"}
 
-        norm_stmt = re.sub(r"\s+", "", statement).lower()
-        if norm_stmt in TRIVIAL_STATEMENTS_NORM or norm_stmt in ("sorry", "false"):
+        if statement_looks_vacuous(statement):
             return False, {
                 "ok": False,
                 "error": "vacuous_statement_rejected",
@@ -2163,18 +2239,48 @@ class LQIEngine:
         binders = str(args.get("binders", "") or "").strip()
         docstring = str(args.get("docstring", "") or "").strip()
         namespace = str(args.get("namespace", "") or "").strip()
-        imports = args.get("imports") or []
+        imports_raw = args.get("imports") or []
         create_if_missing = bool(args.get("create_if_missing", True))
         dry_run = bool(args.get("dry_run", False))
 
         if namespace and not VALID_LEAN_IDENT_RX.match(namespace):
             return False, {"ok": False, "error": "invalid_namespace", "namespace": namespace}
 
+        # The stub is spliced into Lean source, so its fields must not be able to end the
+        # declaration and start another command (which Lean would run on the next check).
+        for field_name, field_val in (("statement", statement), ("binders", binders)):
+            if "\n" in field_val or "\r" in field_val:
+                return False, {"ok": False, "error": "invalid_stub_field", "field": field_name, "reason": "newline_not_allowed"}
+            bad = STUB_FORBIDDEN_TOKEN_RX.search(field_val)
+            if bad:
+                return False, {
+                    "ok": False,
+                    "error": "invalid_stub_field",
+                    "field": field_name,
+                    "reason": "forbidden_token",
+                    "token": bad.group(0),
+                    "hint": "Statements and binders may not contain `:=`, comments, attributes, `#` commands or command "
+                    "keywords. Write `Finset.card s` instead of `#s`; use lqi_write_module for anything else.",
+                }
+        if "/-" in docstring or "-/" in docstring:
+            return False, {"ok": False, "error": "invalid_stub_field", "field": "docstring", "reason": "comment_delimiter_not_allowed"}
+        if not isinstance(imports_raw, list):
+            return False, {"ok": False, "error": "invalid_stub_field", "field": "imports", "reason": "must_be_a_list"}
+        imports: List[str] = []
+        for imp in imports_raw:
+            im_s = str(imp).strip()
+            if not im_s:
+                continue
+            if not VALID_LEAN_IDENT_RX.match(im_s):
+                return False, {"ok": False, "error": "invalid_stub_field", "field": "imports", "reason": "invalid_module_name", "import": im_s}
+            imports.append(im_s)
+
         existed = target.exists()
         if not existed and not create_if_missing:
             return False, {"ok": False, "error": "module_not_found", "path": rel_posix}
 
-        old_content, eol = decode_source(target.read_bytes() if existed else b"")
+        old_bytes = target.read_bytes() if existed else b""
+        old_content, eol = decode_source(old_bytes)
         if existed:
             parsed = parse_lean_file(target, self.repo_root)
             existing_names = {d["name"] for d in parsed["declarations"]} | {d["full_name"] for d in parsed["declarations"]}
@@ -2201,12 +2307,7 @@ class LQIEngine:
             sep = "\n\n" if old_content.endswith("\n") else "\n\n"
             new_content = old_content.rstrip("\n") + sep + block + "\n"
         else:
-            header_parts: List[str] = []
-            if isinstance(imports, list):
-                for imp in imports:
-                    im_s = str(imp).strip()
-                    if im_s:
-                        header_parts.append(f"import {im_s}")
+            header_parts = [f"import {im_s}" for im_s in imports]
             prefix_txt = ("\n".join(header_parts) + "\n\n") if header_parts else ""
             new_content = prefix_txt + block + "\n"
 
@@ -2220,7 +2321,10 @@ class LQIEngine:
             )
         )
 
+        backup_rel: Optional[str] = None
         if not dry_run:
+            if existed:
+                backup_rel = self._backup_file(rel_posix, old_bytes)
             target.parent.mkdir(parents=True, exist_ok=True)
             write_source(target, new_content, eol)
             self.events.publish(
@@ -2236,6 +2340,8 @@ class LQIEngine:
             "name": name,
             "created": not existed,
             "dry_run": dry_run,
+            "backup_path": backup_rel,
+            "vacuity_check": "heuristic",
             "stub": block,
             "diff_preview": diff_preview,
         }
@@ -2243,6 +2349,8 @@ class LQIEngine:
     def tool_run_build(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         if not self.writes_allowed():
             return False, {"ok": False, "error": "writes_disabled", "hint": "Enable agent_allow_writes or LQI_ALLOW_WRITES=1."}
+        if not self.exec_allowed():
+            return False, {"ok": False, "error": "exec_disabled", "hint": "Enable agent_allow_exec or LQI_ALLOW_EXEC=1."}
 
         raw_target = str(args.get("target", "") or "").strip()
         timeout_s = max(5, min(1800, int(args.get("timeout_seconds", 300))))
@@ -2533,6 +2641,7 @@ def build_agent_manifest(host: str, port: int, engine: LQIEngine) -> Dict[str, A
         "license": "MIT",
         "mcp_enabled": engine.is_mcp_enabled(),
         "writes_enabled": engine.writes_allowed(),
+        "exec_enabled": engine.exec_allowed(),
         "transports": {
             "streamable_http_mcp": f"{base}/mcp",
             "stdio_mcp": "python3 mcp/lean_quantum_info_mcp.py",
@@ -2869,6 +2978,7 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
                 "version": SERVER_VERSION,
                 "timestamp": _utc_now_iso(),
                 "writes_enabled": engine.writes_allowed(),
+                "exec_enabled": engine.exec_allowed(),
             }
             chunk = f"event: connected\ndata: {json.dumps(init_payload)}\n\n".encode("utf-8")
             self.wfile.write(chunk)
@@ -3363,6 +3473,8 @@ def serve_http(engine: LQIEngine, host: str, port: int) -> int:
     sys.stderr.write(
         f"[{SERVER_NAME}] Writes are {'ENABLED' if engine.writes_allowed() else 'disabled'}"
         + ("" if engine.writes_allowed() else " (enable with --allow-writes or LQI_ALLOW_WRITES=1)")
+        + "; Lean/Lake execution is "
+        + ("ENABLED" if engine.exec_allowed() else "disabled")
         + ".\n"
     )
     sys.stderr.flush()
@@ -3507,6 +3619,17 @@ def run_self_test(repo_root: Path) -> int:
         tools_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
         tools_list = (tools_r or {}).get("result", {}).get("tools", [])
         check("tools/list has 10 tools with annotations", len(tools_list) == 10 and all("annotations" in t for t in tools_list))
+        ann = {t["name"]: t.get("annotations", {}) for t in tools_list}
+        check(
+            "tool annotations state side effects (check/build run code, write is destructive)",
+            ann.get("lqi_check_module", {}).get("readOnlyHint") is False
+            and ann.get("lqi_check_module", {}).get("openWorldHint") is True
+            and ann.get("lqi_run_build", {}).get("openWorldHint") is True
+            and ann.get("lqi_write_module", {}).get("destructiveHint") is True
+            and ann.get("lqi_write_module", {}).get("idempotentHint") is False
+            and all(ann.get(n, {}).get("readOnlyHint") is False for n in ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")),
+            str({n: ann.get(n) for n in ("lqi_check_module", "lqi_write_module", "lqi_run_build")}),
+        )
 
         res_r = ro_engine.handle_rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
         res_list = (res_r or {}).get("result", {}).get("resources", [])
@@ -3620,6 +3743,13 @@ def run_self_test(repo_root: Path) -> int:
         # Verify write gate blocks writes when agent_allow_writes=False
         ok_wg, wg = ro_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Scratch/Test.lean", "content": "-- noop\n"})
         check("writes_disabled guardrail blocks lqi_write_module", (not ok_wg) and wg.get("error") == "writes_disabled")
+
+        # --read-only also sets agent_allow_exec=false: no tool may start Lean or Lake.
+        noexec_engine = LQIEngine(dict(ro_cfg, agent_allow_exec=False, agent_allow_writes=True))
+        ok_ne, ne = noexec_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo.Finite.Entropy.SSA"})
+        check("exec_disabled guardrail blocks lqi_check_module", (not ok_ne) and ne.get("error") == "exec_disabled", str(ne))
+        ok_nb, nb = noexec_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Finite.Entropy.SSA"})
+        check("exec_disabled guardrail blocks lqi_run_build", (not ok_nb) and nb.get("error") == "exec_disabled", str(nb))
 
     # 1b. The lexical audit counts `stop` (it discards the rest of a proof) as sorry-like.
     with tempfile.TemporaryDirectory(prefix="lqi_selftest_stop_") as tmp_stop:
@@ -3737,6 +3867,42 @@ def run_self_test(repo_root: Path) -> int:
             },
         )
         check("lqi_append_theorem_stub appends typed sorry", ok_st and "lemma entropy_nonneg_stub" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
+        check(
+            "lqi_append_theorem_stub backs up the existing file",
+            ok_st and bool(res_st.get("backup_path")) and (ws / str(res_st.get("backup_path"))).is_file(),
+            str(res_st.get("backup_path")),
+        )
+
+        # Stub fields cannot end the declaration and inject commands, and the vacuity screen catches variants.
+        scratch_before = (ws / "QuantumInfo" / "Scratch.lean").read_bytes()
+        injection_cases = [
+            ("docstring closes the comment", {"statement": "0 ≤ n", "binders": "(n : Nat)", "docstring": "x -/ #eval IO.println 1 /-- y"}),
+            ("statement supplies a proof", {"statement": "1 + 1 = 2 := rfl", "binders": ""}),
+            ("statement has a newline", {"statement": "0 ≤ n\n#eval 1", "binders": "(n : Nat)"}),
+            ("statement runs a # command", {"statement": "0 ≤ n #eval IO.println 1", "binders": "(n : Nat)"}),
+            ("statement hides the rest in a comment", {"statement": "0 ≤ n --", "binders": "(n : Nat)"}),
+            ("binders start a declaration", {"statement": "0 ≤ n", "binders": "(n : Nat) theorem evil"}),
+            ("vacuous True ∧ True", {"statement": "True ∧ True"}),
+            ("vacuous (True)", {"statement": "(True)"}),
+            ("vacuous 2 = 2", {"statement": "2 = 2"}),
+        ]
+        for label, extra in injection_cases:
+            ok_inj, res_inj = ws_engine.execute_tool(
+                "lqi_append_theorem_stub", dict({"path": "QuantumInfo/Scratch.lean", "name": "inj_stub"}, **extra)
+            )
+            check(f"lqi_append_theorem_stub rejects: {label}", (not ok_inj) and res_inj.get("error") in ("invalid_stub_field", "vacuous_statement_rejected"), str(res_inj))
+        ok_imp, res_imp = ws_engine.execute_tool(
+            "lqi_append_theorem_stub",
+            {"path": "QuantumInfo/NewStub.lean", "name": "s", "binders": "(n : Nat)", "statement": "0 ≤ n", "imports": ["Mathlib\n#eval 1"]},
+        )
+        check("lqi_append_theorem_stub rejects an invalid import", (not ok_imp) and res_imp.get("field") == "imports" and not (ws / "QuantumInfo" / "NewStub.lean").exists())
+        check("rejected stubs leave the file untouched", (ws / "QuantumInfo" / "Scratch.lean").read_bytes() == scratch_before)
+
+        ok_nb2, res_nb2 = ws_engine.execute_tool(
+            "lqi_write_module",
+            {"path": "QuantumInfo/Scratch.lean", "mode": "replace_text", "old_text": "2 + 2 = 4", "new_text": "3 + 1 = 4", "create_backup": False},
+        )
+        check("lqi_write_module backs up even with create_backup=false", ok_nb2 and bool(res_nb2.get("backup_path")), str(res_nb2.get("backup_path")))
 
         # UTF-8 end to end over a real stdio pipe, without UTF-8 mode: on Windows the
         # pipe would otherwise be decoded with the ANSI code page (cp1252).
@@ -3992,7 +4158,7 @@ def run_self_test(repo_root: Path) -> int:
     # 3. HTTP trust model: writes off by default in --http mode, token always provisioned
     with tempfile.TemporaryDirectory(prefix="lqi_selftest_auth_") as tmp_auth:
         auth_dir = Path(tmp_auth)
-        saved_env = {k: os.environ.pop(k) for k in ("LQI_ALLOW_WRITES", "LQI_MCP_TOKEN", "LQI_MCP_TOKEN_FILE") if k in os.environ}
+        saved_env = {k: os.environ.pop(k) for k in ("LQI_ALLOW_WRITES", "LQI_ALLOW_EXEC", "LQI_MCP_TOKEN", "LQI_MCP_TOKEN_FILE") if k in os.environ}
         try:
             empty_cfg_path = auth_dir / "empty" / "config.json"
             http_cfg = load_runtime_config(config_path=empty_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
@@ -4005,6 +4171,11 @@ def run_self_test(repo_root: Path) -> int:
             explicit_cfg_path.write_text(json.dumps({"agent_allow_writes": True}), encoding="utf-8")
             explicit_cfg = load_runtime_config(config_path=explicit_cfg_path, overrides={"repo_root": str(repo_root)}, http_mode=True)
             check("--http mode honours explicit agent_allow_writes=true", explicit_cfg["agent_allow_writes"] is True)
+            check("agent_allow_exec defaults to true", http_cfg["agent_allow_exec"] is True and stdio_cfg["agent_allow_exec"] is True)
+            noexec_cfg_path = auth_dir / "noexec" / "config.json"
+            noexec_cfg_path.parent.mkdir(parents=True)
+            noexec_cfg_path.write_text(json.dumps({"agent_allow_exec": False}), encoding="utf-8")
+            check("config agent_allow_exec=false is honoured", load_runtime_config(config_path=noexec_cfg_path)["agent_allow_exec"] is False)
 
             source, tok_file = ensure_http_token(http_cfg)
             tok_path = Path(tok_file)
@@ -4155,7 +4326,11 @@ def main() -> None:
         action="store_true",
         help="Allow --host to be a non-loopback address. The server speaks plain HTTP: only use this behind a TLS-terminating proxy.",
     )
-    parser.add_argument("--read-only", action="store_true", help="Disable write/build tools (sets agent_allow_writes=false)")
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Disable write, check and build tools (sets agent_allow_writes=false and agent_allow_exec=false)",
+    )
     parser.add_argument(
         "--allow-writes",
         action="store_true",
@@ -4198,6 +4373,7 @@ def main() -> None:
         parser.error("--read-only and --allow-writes are mutually exclusive")
     if args.read_only:
         overrides["agent_allow_writes"] = False
+        overrides["agent_allow_exec"] = False
     elif args.allow_writes:
         overrides["agent_allow_writes"] = True
 

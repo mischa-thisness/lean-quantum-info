@@ -2,6 +2,7 @@
   "repo_root": "",
   "agent_mcp_enabled": true,
   "agent_allow_writes": false,
+  "agent_allow_exec": true,
   "agent_remote_token": "",
   "agent_remote_token_file": "",
   "lake_timeout_seconds": 120

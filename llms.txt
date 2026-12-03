@@ -22,9 +22,9 @@
 - `lqi_read_module` (read-only): Read a Lean module by dot name or relative path, line range, or exact declaration body
 - `lqi_audit_sorrys_and_axioms` (read-only): Comment-aware audit of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options
 - `lqi_import_graph` (read-only): Direct & transitive local dependencies, reverse dependents, cycle check, Mermaid output
-- `lqi_check_module` (read-only): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
+- `lqi_check_module` (runs Lean, not read-only; off under `--read-only`): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
 - `lqi_write_module` (write): Sandboxed `.lean` create/overwrite/`replace_text`/`replace_range` with `dry_run` diff preview, backup, and optional post-write Lean check
-- `lqi_append_theorem_stub` (write): Append typed theorem/lemma `sorry` stub enforcing typed-sorry-over-weakening
+- `lqi_append_theorem_stub` (write): Append typed theorem/lemma `sorry` stub; a heuristic screen rejects obvious vacuous statements
 - `lqi_run_build` (write/action): Run `lake build <target>` (including `target="physproof_closure"`, which builds `QuantumInfo.PhysProof`) with timeout and root-vs-cascade error breakdown
 
 ## MCP Resources (4) & Prompts (3)
