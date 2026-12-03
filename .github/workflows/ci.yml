@@ -13,9 +13,12 @@
 #             QuantumInfo.Experimental are built for information only. Skipped
 #             unless a .lean file, the pinned toolchain files or this workflow
 #             changed.
+#   ci-result always: fails if any job above failed or was cancelled.
 #
 # A job that `changes` skips reports "skipped", which a required status check
-# accepts, so the lean job can be required without blocking docs-only PRs.
+# accepts, so the lean job can be required without blocking docs-only PRs. A
+# job skipped because `changes` itself failed also reports "skipped": require
+# `CI Result`, which treats that case as a failure.
 # Actions are pinned by commit SHA (tag in the trailing comment). The token is
 # read-only and no secrets are used.
 name: CI
@@ -69,7 +72,9 @@ jobs:
             base="$PUSH_BEFORE"
           fi
           # No usable base (manual run, new branch, force push): run every job.
-          if [ -z "$base" ] || ! files=$(git diff --name-only "$base" HEAD); then
+          # --no-renames lists both sides of a rename (X.lean -> X.txt must still
+          # count as a .lean change) and -z stops git from quoting non-ASCII paths.
+          if [ -z "$base" ] || ! files=$(git diff --name-only --no-renames -z "$base" HEAD | tr '\0' '\n'); then
             echo "No diff base; running every job."
             { echo "lean=true"; echo "mcp=true"; } >> "$GITHUB_OUTPUT"
             exit 0
@@ -371,6 +376,11 @@ jobs:
           lake build
           echo "| default (\`QuantumInfo\`, \`QuantumInfoTest\`) | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
 
+      # Named explicitly so that dropping QuantumInfoTest from the default
+      # targets, or an import from QuantumInfoTest.lean, cannot skip a guard.
+      - name: Build the axiom guards and closure sorry list explicitly
+        run: lake build QuantumInfoTest QuantumInfoTest.Axioms QuantumInfoTest.ClosureSorries QuantumInfoTest.API
+
       - name: Build ClassicalInfo
         run: |
           start=$SECONDS
@@ -420,3 +430,26 @@ jobs:
         with:
           path: .lake/build
           key: ${{ steps.lake-cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}
+
+  # One status to require in branch protection. A job skipped because
+  # `changes` found nothing to do passes, but a failed or cancelled job,
+  # including `changes` itself (which would otherwise make lean and mcp
+  # report "skipped"), fails this one.
+  ci-result:
+    name: CI Result
+    needs: [changes, hygiene, mcp, lean]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled
+        env:
+          RESULTS: ${{ needs.changes.result }} ${{ needs.hygiene.result }} ${{ needs.mcp.result }} ${{ needs.lean.result }}
+        run: |
+          echo "changes hygiene mcp lean: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "A required job ended with: $r"; exit 1 ;;
+            esac
+          done

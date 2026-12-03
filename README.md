@@ -172,7 +172,7 @@ lake build
 lake build QuantumInfoTest
 ```
 
-**What CI checks.** The `lean` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) installs the pinned toolchain, fetches the prebuilt Mathlib oleans (`lake exe cache get`) and builds `QuantumInfo.PhysProof`, the default targets (`QuantumInfo` and the `QuantumInfoTest` axiom guards and closure sorry list) and `ClassicalInfo`; any compile error or changed `#print axioms` output fails it. `StatMech` and `QuantumInfo.Experimental` do not compile yet: CI builds them for information only (allowed to fail) and reports their error counts in the job summary. The job runs when a `.lean` file, `lakefile.lean`, `lean-toolchain`, `lake-manifest.json` or the workflow changes; docs-only changes run only the hygiene checks.
+**What CI checks.** The `lean` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) installs the pinned toolchain, fetches the prebuilt Mathlib oleans (`lake exe cache get`) and builds `QuantumInfo.PhysProof`, the default targets (`QuantumInfo` and the `QuantumInfoTest` axiom guards and closure sorry list) and `ClassicalInfo`; any compile error or changed `#print axioms` output fails it. `StatMech` and `QuantumInfo.Experimental` do not compile yet: CI builds them for information only (allowed to fail) and reports their error counts in the job summary. The job runs when a `.lean` file, `lakefile.lean`, `lean-toolchain`, `lake-manifest.json` or the workflow changes; docs-only changes run only the hygiene checks. The `CI Result` job fails if any other job fails or is cancelled (a job skipped for an unrelated change passes); it is the one status to require in branch protection.
 
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)
 
