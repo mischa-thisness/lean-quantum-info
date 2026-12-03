@@ -96,7 +96,7 @@ python3 mcp/lean_quantum_info_mcp.py --print-config vscode
 | `lqi_list_modules` | Yes | List Lean modules filtered by `library`, `prefix`, or `only_with_sorrys`, sorted by `module`, `lines`, `declarations`, or `sorrys` |
 | `lqi_search_declarations` | Yes | Search `theorem`, `lemma`, `def`, `irreducible_def`, `structure`, `class`, `instance`, `abbrev`, `axiom`, `inductive`, and `opaque` declarations by substring or regex with namespace, signature, docstring, and sorry flag |
 | `lqi_read_module` | Yes | Read a module by dot name (e.g. `QuantumInfo.Finite.MState`) or relative `.lean` path, sliced by line range or extracted by exact `declaration` name |
-| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive epistemic scan of `sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
+| `lqi_audit_sorrys_and_axioms` | Yes | Comment-aware exhaustive epistemic scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe` declarations, `implemented_by`, `extern`, `opaque`, and kernel-bypass options |
 | `lqi_import_graph` | Yes | Compute direct & transitive local imports, reverse dependents, cycle detection, and optional Mermaid `flowchart LR` rendering |
 | `lqi_check_module` | Yes | Run `lake env lean <file>` when Lake and toolchain cache are available, returning structured `file:line:col` diagnostics (or clean toolchain readiness status) |
 | `lqi_write_module` | No | Safely create, overwrite, or surgically edit (`replace_text` / `replace_range`) a `.lean` module inside the repo sandbox with `dry_run` diff preview, automatic `.lqi-mcp-backups/` backup, and optional post-write Lean check |

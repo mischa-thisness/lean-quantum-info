@@ -1,0 +1,13 @@
+{
+  "_comment": "Lexical sorry budget for the PhysProof closure (the local modules QuantumInfo/PhysProof.lean imports transitively): lines with sorry, admit or stop after comments are stripped, as counted by lqi_overview. 'python mcp/lean_quantum_info_mcp.py --self-test' fails unless the closure matches these numbers exactly. Never raise them: remove the new sorry instead. When a proof discharges one, lower the numbers here and in README.md and llms.txt in the same change. The kernel-backed list of affected declarations is QuantumInfoTest/ClosureSorries.lean.",
+  "sorry_lines": 12,
+  "modules": {
+    "QuantumInfo.Finite.CPTPMap.CPTP": 3,
+    "QuantumInfo.Finite.CPTPMap.Dual": 2,
+    "QuantumInfo.Finite.CPTPMap.MatrixMap": 2,
+    "QuantumInfo.Finite.CPTPMap.Unbundled": 1,
+    "QuantumInfo.ForMathlib.HermitianMat.Rpow": 2,
+    "QuantumInfo.ForMathlib.MatrixNorm.TraceNorm": 1,
+    "QuantumInfo.ForMathlib.Unitary": 1
+  }
+}

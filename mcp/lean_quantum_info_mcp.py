@@ -74,6 +74,14 @@ PHYSPROOF_CLOSURE_ROOTS = [
     "QuantumInfo.Finite.Entropy.SSA",
 ]
 
+# Tracked lexical sorry budget for the PhysProof closure (repo-relative). The self-test
+# fails unless the closure's sorry/admit/stop lines match it exactly, so the number can
+# only go down, and only by editing this file in the same change that removes a sorry.
+PHYSPROOF_SORRY_BUDGET_FILE = "physproof-closure-sorrys.json"
+
+# Audit categories that leave a proof incomplete (`stop` discards the rest of a tactic block).
+SORRY_LIKE_CATEGORIES = ("sorry", "admit", "stop")
+
 PROTECTED_WRITE_FILES = {
     "lakefile.lean",
     "lakefile.toml",
@@ -909,7 +917,7 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
                 )
 
     # Compute end_line, signature, and per-declaration sorry flag
-    sorry_rx = re.compile(r"\b(?:sorry|admit)\b")
+    sorry_rx = re.compile(r"\b(?:sorry|admit)\b|(?<![\w.'])stop(?![\w'!?])")
     for i, d in enumerate(decls):
         start_0 = d["line"] - 1
         end_0 = (decls[i + 1]["line"] - 2) if (i + 1 < len(decls)) else (len(raw_lines) - 1)
@@ -934,6 +942,7 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
     patterns = [
         ("sorry", "warning", re.compile(r"\bsorry\b")),
         ("admit", "warning", re.compile(r"\badmit\b")),
+        ("stop", "warning", re.compile(r"(?<![\w.'])stop(?![\w'!?])")),
         ("axiom", "high", re.compile(r"^(?:(?:private|protected|local|scoped)\s+)*axiom\b")),
         ("sorryAx", "critical", re.compile(r"\bsorryAx\b")),
         ("native_decide", "high", re.compile(r"\bnative_decide\b")),
@@ -983,7 +992,7 @@ def parse_lean_file(path: Path, repo_root: Path) -> Dict[str, Any]:
         k = d["kind"]
         counts_by_kind[k] = counts_by_kind.get(k, 0) + 1
 
-    sorry_count = sum(1 for f in audit_findings if f["category"] in ("sorry", "admit"))
+    sorry_count = sum(1 for f in audit_findings if f["category"] in SORRY_LIKE_CATEGORIES)
     axiom_count = sum(1 for f in audit_findings if f["category"] == "axiom")
 
     return {
@@ -1012,6 +1021,21 @@ def list_lean_files(repo_root: Path) -> List[Path]:
             continue
         files.append(p)
     return files
+
+
+def load_closure_sorry_budget(repo_root: Path) -> Optional[Dict[str, Any]]:
+    """Read the tracked PhysProof-closure sorry budget, or None if missing or malformed."""
+    try:
+        data = json.loads((repo_root / PHYSPROOF_SORRY_BUDGET_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    lines = data.get("sorry_lines")
+    modules = data.get("modules", {})
+    if not isinstance(lines, int) or isinstance(lines, bool) or lines < 0 or not isinstance(modules, dict):
+        return None
+    return data
 
 
 def scan_repository(repo_root: Path) -> Dict[str, Any]:
@@ -1314,7 +1338,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_audit_sorrys_and_axioms",
         "Audit Sorrys, Axioms & Kernel Escapes",
-        "Comment-aware exhaustive epistemic audit scanning all sorry, admit, axiom, sorryAx, native_decide, unsafe declarations, implemented_by, extern, opaque, and kernel bypass options across the library.",
+        "Comment-aware exhaustive epistemic audit scanning all sorry, admit, stop, axiom, sorryAx, native_decide, unsafe declarations, implemented_by, extern, opaque, and kernel bypass options across the library.",
         {
             "module": {"type": "string", "description": "Optional module or path prefix filter."},
             "include_escapes": {"type": "boolean", "default": True},
@@ -1406,7 +1430,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
 RESOURCES_SPEC: List[Dict[str, Any]] = [
     {"uri": "lqi://overview", "name": "Repository Overview", "description": "Toolchain, library counts, declaration/sorry totals, and PhysProof closure health.", "mimeType": "application/json"},
     {"uri": "lqi://modules", "name": "Lean Module Index", "description": "All Lean 4 modules with lines, declarations, sorry counts, and imports.", "mimeType": "application/json"},
-    {"uri": "lqi://sorrys", "name": "Epistemic Sorry & Axiom Audit", "description": "Comment-aware audit of every sorry, admit, axiom, and kernel escape.", "mimeType": "application/json"},
+    {"uri": "lqi://sorrys", "name": "Epistemic Sorry & Axiom Audit", "description": "Comment-aware audit of every sorry, admit, stop, axiom, and kernel escape.", "mimeType": "application/json"},
     {"uri": "lqi://toolchain", "name": "Toolchain & Lake Manifest", "description": "lean-toolchain, lakefile libraries, Mathlib pin, local Lake readiness, and redacted MCP config.", "mimeType": "application/json"},
 ]
 
@@ -1472,6 +1496,7 @@ class LQIEngine:
         total_axioms = 0
         pp_sorrys = 0
         pp_axioms = 0
+        pp_sorry_modules: Dict[str, int] = {}
 
         for m, info in mods.items():
             lib = info["library"]
@@ -1491,6 +1516,10 @@ class LQIEngine:
             if m in pp_set:
                 pp_sorrys += info["sorry_count"]
                 pp_axioms += info["axiom_count"]
+                if info["sorry_count"]:
+                    pp_sorry_modules[m] = info["sorry_count"]
+
+        budget = load_closure_sorry_budget(self.repo_root)
 
         return True, {
             "ok": True,
@@ -1516,6 +1545,10 @@ class LQIEngine:
                 "root_modules": scan["physproof_roots"],
                 "transitive_module_count": len(pp_set),
                 "sorry_lines": pp_sorrys,
+                "sorry_modules": dict(sorted(pp_sorry_modules.items())),
+                "sorry_budget_file": PHYSPROOF_SORRY_BUDGET_FILE,
+                "sorry_budget": budget["sorry_lines"] if budget else None,
+                "sorry_within_budget": bool(budget) and pp_sorrys <= budget["sorry_lines"],
                 "axiom_count": pp_axioms,
                 "axiom_free": (pp_axioms == 0),
                 "ssa_sorry_count": mods.get("QuantumInfo.Finite.Entropy.SSA", {}).get("sorry_count", 0),
@@ -1744,7 +1777,7 @@ class LQIEngine:
         pp_only = bool(args.get("physproof_closure_only", False))
         pp_set = set(scan["physproof_closure"])
 
-        core_cats = {"sorry", "admit", "axiom"}
+        core_cats = {"sorry", "admit", "stop", "axiom"}
         findings: List[Dict[str, Any]] = []
         counts_by_cat: Dict[str, int] = {}
         by_module_map: Dict[str, Dict[str, Any]] = {}
@@ -1757,7 +1790,7 @@ class LQIEngine:
                 if m in pp_set:
                     if f["category"] == "axiom":
                         pp_closure_axioms += 1
-                    elif f["category"] in ("sorry", "admit"):
+                    elif f["category"] in SORRY_LIKE_CATEGORIES:
                         pp_closure_sorrys += 1
                 if pp_only and m not in pp_set:
                     continue
@@ -1785,6 +1818,7 @@ class LQIEngine:
                 "counts_by_category": counts_by_cat,
                 "sorry_count": counts_by_cat.get("sorry", 0),
                 "admit_count": counts_by_cat.get("admit", 0),
+                "stop_count": counts_by_cat.get("stop", 0),
                 "axiom_count": counts_by_cat.get("axiom", 0),
                 "physproof_closure_axiom_free": (pp_closure_axioms == 0),
                 "physproof_closure_sorry_lines": pp_closure_sorrys,
@@ -3502,6 +3536,20 @@ def run_self_test(repo_root: Path) -> int:
             str(ov.get("physproof_closure")),
         )
         pp_ov = ov.get("physproof_closure", {}) if ok_ov else {}
+        budget = load_closure_sorry_budget(repo_root)
+        check(
+            f"PhysProof closure sorry ratchet ({PHYSPROOF_SORRY_BUDGET_FILE})",
+            budget is not None
+            and pp_ov.get("sorry_lines") == budget["sorry_lines"]
+            and pp_ov.get("sorry_modules") == dict(sorted(budget.get("modules", {}).items())),
+            (
+                f"closure has {pp_ov.get('sorry_lines')} sorry/admit/stop lines {pp_ov.get('sorry_modules')}, "
+                f"budget file says {budget.get('sorry_lines') if budget else 'missing/malformed'} "
+                f"{budget.get('modules') if budget else ''}. A higher count is a regression: remove the new "
+                f"sorry. A lower count means a sorry was discharged: lower the numbers in "
+                f"{PHYSPROOF_SORRY_BUDGET_FILE} (and README.md / llms.txt) in the same change."
+            ),
+        )
         check(
             "PhysProof closure read from QuantumInfo.PhysProof aggregator",
             pp_ov.get("aggregator") == PHYSPROOF_AGGREGATOR
@@ -3570,6 +3618,27 @@ def run_self_test(repo_root: Path) -> int:
         # Verify write gate blocks writes when agent_allow_writes=False
         ok_wg, wg = ro_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Scratch/Test.lean", "content": "-- noop\n"})
         check("writes_disabled guardrail blocks lqi_write_module", (not ok_wg) and wg.get("error") == "writes_disabled")
+
+    # 1b. The lexical audit counts `stop` (it discards the rest of a proof) as sorry-like.
+    with tempfile.TemporaryDirectory(prefix="lqi_selftest_stop_") as tmp_stop:
+        stop_root = Path(tmp_stop)
+        (stop_root / "QuantumInfo").mkdir()
+        stop_file = stop_root / "QuantumInfo" / "StopDemo.lean"
+        stop_file.write_text(
+            "theorem t1 : 1 = 1 := by\n  stop\n  rfl\n\n"
+            "-- stop in a comment is ignored\n"
+            "def Nat.stop' (n : Nat) : Nat := n\n"
+            "def t2 : Nat := Nat.stop' 1\n",
+            encoding="utf-8",
+        )
+        stop_info = parse_lean_file(stop_file, stop_root)
+        stop_hits = [f["line"] for f in stop_info["audit_findings"] if f["category"] == "stop"]
+        check(
+            "audit flags `stop` as sorry-like (not in comments or identifiers)",
+            stop_hits == [2] and stop_info["sorry_count"] == 1
+            and [d["has_sorry"] for d in stop_info["declarations"]] == [True, False, False],
+            f"{stop_hits} {stop_info['sorry_count']}",
+        )
 
     # 2. Isolated temp workspace copy for WRITE, STUB, SANDBOX, BUILD, and LIVE HTTP/SSE/AUTH tests
     with tempfile.TemporaryDirectory(prefix="lqi_selftest_ws_") as tmp_ws:
