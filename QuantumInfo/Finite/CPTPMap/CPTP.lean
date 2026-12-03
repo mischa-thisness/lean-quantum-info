@@ -359,14 +359,34 @@ variable {dO : ι → Type w} [∀(i :ι), Fintype (dO i)] [∀(i :ι), Decidabl
 def piProd (Λi : (i:ι) → CPTPMap (dI i) (dO i)) : CPTPMap ((i:ι) → dI i) ((i:ι) → dO i) where
   toLinearMap := MatrixMap.piProd (fun i ↦ (Λi i).map)
   cp := MatrixMap.IsCompletelyPositive.piProd (fun i ↦ (Λi i).cp)
-  TP := sorry
+  TP := MatrixMap.IsTracePreserving.piProd fun i ↦ (Λi i).TP
 
+/-- The tensor product of identity channels is the identity channel. -/
+@[simp]
+theorem piProd_id : piProd (fun i ↦ (id : CPTPMap (dI i) (dI i))) = id := by
+  apply CPTPMap.ext
+  exact MatrixMap.piProd_id
+
+/-- A one-fold tensor product is the channel itself, up to the relabelings
+`Equiv.funUnique : (Fin 1 → d) ≃ d` on the input and output. -/
 theorem fin_1_piProd
-  {dI : Fin 1 → Type v} [Fintype (dI 0)] [DecidableEq (dI 0)]
-  {dO : Fin 1 → Type w} [Fintype (dO 0)] [DecidableEq (dO 0)]
-  (Λi : (i : Fin 1) → CPTPMap (dI 0) (dO 0)) :
-    piProd Λi = sorry ∘ₘ ((Λi 1) ∘ₘ sorry) :=
-  sorry --TODO: permutations
+  {dI : Type v} [Fintype dI] [DecidableEq dI]
+  {dO : Type w} [Fintype dO] [DecidableEq dO]
+  (Λi : (i : Fin 1) → CPTPMap dI dO) :
+    piProd Λi = ofEquiv (Equiv.funUnique (Fin 1) dO).symm ∘ₘ
+      ((Λi 0) ∘ₘ ofEquiv (Equiv.funUnique (Fin 1) dI)) := by
+  apply CPTPMap.ext
+  refine (Matrix.stdBasis ℂ _ _).ext fun ⟨a, b⟩ ↦ ?_
+  rw [Matrix.stdBasis_eq_single]
+  change MatrixMap.piProd (fun i ↦ (Λi i).map) _ =
+    ((Λi 0).map ((Matrix.single a b 1).submatrix _ _)).submatrix _ _
+  rw [MatrixMap.piProd_single]
+  have hs : (Matrix.single a b (1 : ℂ)).submatrix uniqueElim uniqueElim =
+      Matrix.single (a 0) (b 0) 1 := by
+    ext x y
+    simp [Matrix.single_apply, funext_iff, Fin.forall_fin_one, eq_comm]
+  ext j k
+  simp [Matrix.piProd, hs]
 
 /--
 The tensor product of composed maps is the composition of the tensor products.

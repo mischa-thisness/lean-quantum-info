@@ -63,3 +63,20 @@ If a guard must change, open an issue that records the regression first.
 /-- info: 'qcmi_le_2_log_dim'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms qcmi_le_2_log_dim'
+
+/-! ## n-fold tensor products of channels
+
+`CPTPMap.piProd` (the `Λ^⊗n` of the capacity definitions) used to rest on a sorried basis
+and a sorried trace-preservation proof. These guards keep it and its basic API sorry-free. -/
+
+/-- info: 'CPTPMap.piProd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CPTPMap.piProd
+
+/-- info: 'CPTPMap.piProd_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CPTPMap.piProd_id
+
+/-- info: 'CPTPMap.fin_1_piProd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CPTPMap.fin_1_piProd

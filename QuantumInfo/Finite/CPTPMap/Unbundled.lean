@@ -773,10 +773,32 @@ variable {dO : ι → Type w} [∀i, Fintype (dO i)] [∀i, DecidableEq (dO i)]
 /-- The `MatrixMap.piProd` product of IsCompletelyPositive maps is also completely positive. -/
 theorem piProd {Λi : ∀ i, MatrixMap (dI i) (dO i) R} (h₁ : ∀ i, (Λi i).IsCompletelyPositive) :
     IsCompletelyPositive (MatrixMap.piProd Λi) := by
-  sorry
+  rw [choi_PSD_iff_CP_map, choi_matrix_piProd]
+  exact (Matrix.PosSemidef.piProd fun i ↦ (choi_PSD_iff_CP_map _).mp (h₁ i)).submatrix _
 
 end piProd
 
 end IsCompletelyPositive
+
+section piProd
+
+variable {R : Type*} [CommSemiring R]
+variable {ι : Type u} [DecidableEq ι] [fι : Fintype ι]
+variable {dI : ι → Type v} [∀i, Fintype (dI i)] [∀i, DecidableEq (dI i)]
+variable {dO : ι → Type w} [∀i, Fintype (dO i)] [∀i, DecidableEq (dO i)]
+
+/-- The `MatrixMap.piProd` product of trace-preserving maps is trace preserving. -/
+theorem IsTracePreserving.piProd {Λi : ∀ i, MatrixMap (dI i) (dO i) R}
+    (h : ∀ i, (Λi i).IsTracePreserving) : (MatrixMap.piProd Λi).IsTracePreserving := by
+  intro M
+  rw [piProd_apply]
+  conv_rhs => rw [Matrix.matrix_eq_sum_single M]
+  simp only [Matrix.trace_sum]
+  refine Finset.sum_congr rfl fun a _ ↦ Finset.sum_congr rfl fun b _ ↦ ?_
+  rw [Matrix.trace_smul, Matrix.trace_piProd, Finset.prod_congr rfl fun i _ ↦ h i _,
+    ← Matrix.trace_piProd, Matrix.piProd_single_one, ← Matrix.trace_smul, Matrix.smul_single,
+    smul_eq_mul, mul_one]
+
+end piProd
 
 end MatrixMap

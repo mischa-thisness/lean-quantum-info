@@ -76,14 +76,11 @@ elab "#closure_nonstandard_axioms" : command => do
 end QuantumInfoTest
 
 /--
-info: 29 closure declarations use a non-standard axiom:
+info: 22 closure declarations use a non-standard axiom:
   CPTPMap.dual
   CPTPMap.dual.PTP_POVM
   CPTPMap.dual_pos
   CPTPMap.exp_val_Dual
-  CPTPMap.fin_1_piProd
-  CPTPMap.piProd
-  CPTPMap.piProd_comp
   HermitianMat.lieb_thirring_le_one
   HermitianMat.trace_rpow_add_le
   LinearMap.IsSymmetric.conj_unitary_eigenvalue_equiv
@@ -93,7 +90,6 @@ info: 29 closure declarations use a non-standard axiom:
   Matrix.traceNorm_triangleIneq'
   MatrixMap.Dual.trace_eq
   MatrixMap.IsCompletelyPositive.dual
-  MatrixMap.IsCompletelyPositive.piProd
   MatrixMap.IsHermitianPreserving.dual
   MatrixMap.IsPositive.dual
   MatrixMap.IsTracePreserving.dual
@@ -103,9 +99,6 @@ info: 29 closure declarations use a non-standard axiom:
   MatrixMap.dual_id
   MatrixMap.dual_kron
   MatrixMap.dual_unique
-  MatrixMap.piProd
-  MatrixMap.piProd_comp
-  Module.Basis.piTensorProduct
 -/
 #guard_msgs in
 #closure_nonstandard_axioms

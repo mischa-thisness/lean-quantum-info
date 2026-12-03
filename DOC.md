@@ -918,6 +918,7 @@ def IsTracePreserving (M : MatrixMap A B R) : Prop :=
 **Key theorems:**
 - **`IsTracePreserving.comp`**: Composition preserves TP
 - **`IsTracePreserving.kron`**: Tensor products preserve TP
+- **`IsTracePreserving.piProd`**: Finite (`MatrixMap.piProd`) tensor products preserve TP
 - **`IsTracePreserving.of_kraus_isTracePreserving`**: Kraus form is TP iff `∑ₖ Nₖᴴ Mₖ = I`
 
 **2. Unital:**
@@ -1027,6 +1028,7 @@ Dual to CPTP: maps observables (Hermitian matrices) in the opposite direction.
 - **`id : CPTPMap dIn dIn`**: Identity channel
 - **`compose` (`M₂ ∘ₘ M₁`)**: Sequential composition
 - **`prod` (`M₁ ⊗ₖ M₂`)**: Parallel composition (tensor product)
+- **`piProd (Λi : ∀ i, CPTPMap (dI i) (dO i))`**: Tensor product of finitely many channels, e.g. the n-use channel `Λ^⊗n` in the capacity definitions. Built from Mathlib's `Basis.piTensorProduct`; CP and TP are proved (`MatrixMap.IsCompletelyPositive.piProd`, `MatrixMap.IsTracePreserving.piProd`), and `MatrixMap.piProd_apply` gives it entrywise. See also `piProd_id`, `piProd_comp`, `fin_1_piProd`
 - **`CPTP_of_choi_PSD_Tr`**: Construct from Choi matrix
 
 **Important examples:**
