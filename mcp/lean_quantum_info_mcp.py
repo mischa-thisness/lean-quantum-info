@@ -178,7 +178,7 @@ STUB_FORBIDDEN_TOKEN_RX = re.compile(
     r":=|--|/-|-/|@\[|#[A-Za-z_]|(?<![\w.'])(?:"
     r"theorem|lemma|def|example|instance|abbrev|axiom|opaque|structure|class|inductive|"
     r"macro|macro_rules|syntax|elab|elab_rules|notation|infix|infixl|infixr|prefix|postfix|"
-    r"initialize|builtin_initialize|run_cmd|run_elab|run_meta|set_option|attribute|"
+    r"initialize|builtin_initialize|run_cmd|run_elab|run_meta|run_tac|by_elab|set_option|attribute|"
     r"namespace|section|end|variable|universe|import|deriving|mutual|where|"
     r"private|protected|noncomputable|unsafe|partial|export|omit|include|declare_syntax_cat"
     r")(?![\w'!?])"
@@ -1477,7 +1477,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool_spec(
         "lqi_check_module",
         "Type-Check Lean Module with Lake",
-        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status. ok is true only if the file compiled and no declaration uses sorry (compiled, sorry_free and sorry_locations give the details). Not read-only: Lean elaborates the lakefile and the file, which can run code (#eval, IO), and force_run can make Lake download packages. Disabled by --read-only / agent_allow_exec=false.",
+        "Invoke 'lake env lean <file>' when Lake and the toolchain cache are available, returning structured file:line:col diagnostics or clean toolchain availability status. ok is true only if the file compiled, no declaration uses sorry and the file contains no in-file escape (`set_option warn.sorry false` or debug.skipKernelTC, `#exit`; see source_escapes) (compiled, sorry_free and sorry_locations give the details). Not read-only: Lean elaborates the lakefile and the file, which can run code (#eval, IO), and force_run can make Lake download packages. Disabled by --read-only / agent_allow_exec=false.",
         {
             "module": {"type": "string", "description": "Lean module name or relative .lean path."},
             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 600, "default": 120},
@@ -1486,7 +1486,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "print_axioms": {
                 "type": "boolean",
                 "default": False,
-                "description": "Also run `#print axioms` on every named declaration of the file (in a temporary copy outside the repo) and report each one's axioms, the declarations that depend on sorryAx (also through other modules) and any axiom beyond propext, Classical.choice and Quot.sound. ok is then false if any declaration depends on sorryAx or a nonstandard axiom, or if Lean did not answer every probe (axioms_complete=false, e.g. after #exit).",
+                "description": "Also run `#print axioms` on every named declaration of the file (in a temporary copy outside the repo) and report each one's axioms, the declarations that depend on sorryAx (also through other modules) and any axiom beyond propext, Classical.choice and Quot.sound. ok is then false if any declaration depends on sorryAx or a nonstandard axiom, or if Lean did not answer every probe (axioms_complete=false, e.g. after #exit), or if a repo file can redefine `#print axioms` (print_axioms_overrides). Not compatible with -Dpp.* flags.",
             },
         },
         required=["module"],
@@ -1616,18 +1616,55 @@ def axiom_probe_names(declarations: List[Dict[str, Any]]) -> List[str]:
     return names
 
 
-_PRINT_AXIOMS_RX = re.compile(r"'(?P<name>[^\n]+?)' depends on axioms: \[(?P<axioms>[^\]]*)\]")
-_PRINT_NO_AXIOMS_RX = re.compile(r"'(?P<name>[^\n]+?)' does not depend on any axioms")
+_PRINT_AXIOMS_RX = re.compile(
+    r"'(?P<name>[^\n]+?)' (?:depends on axioms: \[(?P<axioms>[^\]]*)\]|(?P<none>does not depend on any axioms))"
+)
+
+# Source-level constructs that make a plain `lake env lean` run look cleaner than the
+# kernel justifies (`set_option warn.sorry false` hides sorry warnings, debug.skipKernelTC
+# skips the kernel, `#exit` leaves the rest of the file unchecked). lqi_check_module
+# reports them as source_escapes and never returns ok=true while one is present.
+CHECK_SOURCE_ESCAPE_CATEGORIES = ("kernel_bypass_option", "exit_command")
+
+# Syntax that can redefine what `#print axioms` prints (a string atom or quotation
+# starting with `#print`, or an elaborator attached to printAxioms). A repo file that
+# contains one makes the print_axioms report untrustworthy.
+PRINT_AXIOMS_OVERRIDE_RX = re.compile(r"\"\s*#print\b|`\(\s*#print\b|\bprintAxioms\b")
 
 
 def parse_print_axioms(output: str) -> Dict[str, List[str]]:
-    """Map declaration name -> axioms from `#print axioms` output (lists may wrap across lines)."""
+    """Map declaration name -> axioms from `#print axioms` output (lists may wrap across lines).
+
+    When a name is reported more than once the last report wins: the probes run after
+    everything in the checked file, so text the file prints earlier cannot override them.
+    """
     result: Dict[str, List[str]] = {}
     for m in _PRINT_AXIOMS_RX.finditer(output):
-        result[m.group("name")] = sorted(a.strip() for a in m.group("axioms").replace("\n", " ").split(",") if a.strip())
-    for m in _PRINT_NO_AXIOMS_RX.finditer(output):
-        result.setdefault(m.group("name"), [])
+        if m.group("none"):
+            result[m.group("name")] = []
+        else:
+            result[m.group("name")] = sorted(
+                a.strip() for a in (m.group("axioms") or "").replace("\n", " ").split(",") if a.strip()
+            )
     return result
+
+
+def _probe_name_key(name: str) -> str:
+    """Compare probe names with Lean's output regardless of «» quoting."""
+    return name.replace("«", "").replace("»", "")
+
+
+def print_axioms_overrides(repo_root: Path) -> List[str]:
+    """Repo .lean files whose text could redefine `#print axioms` (see PRINT_AXIOMS_OVERRIDE_RX)."""
+    hits: List[str] = []
+    for p in list_lean_files(repo_root):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if PRINT_AXIOMS_OVERRIDE_RX.search(text):
+            hits.append(p.relative_to(repo_root.resolve()).as_posix())
+    return hits
 
 
 def statement_looks_vacuous(statement: str) -> bool:
@@ -2187,6 +2224,9 @@ class LQIEngine:
                 extra_args.append(fs)
         if print_axioms and "--json" in extra_args:
             return False, {"ok": False, "error": "print_axioms_incompatible_with_json"}
+        if print_axioms and any(f.startswith("-Dpp.") for f in extra_args):
+            # pp.* options change how `#print axioms` output is printed and parsed.
+            return False, {"ok": False, "error": "print_axioms_incompatible_with_pp_flags"}
 
         tc = inspect_toolchain_info(self.repo_root)
         env = tc["local_environment"]
@@ -2227,7 +2267,8 @@ class LQIEngine:
             src_text, _ = decode_source(target.read_bytes())
             probe_names = axiom_probe_names(parse_lean_file(target, self.repo_root)["declarations"])
             src_text = src_text.rstrip("\n")
-            probe_from_line = len(src_text.splitlines()) + 2
+            # Lean counts lines by "\n" only (str.splitlines also splits on \f, \u2028, ...).
+            probe_from_line = src_text.count("\n") + 3
             probe_dir = tempfile.TemporaryDirectory(prefix="lqi_axioms_")
             probe_file = Path(probe_dir.name) / target.name
             probe_file.write_text(
@@ -2257,9 +2298,19 @@ class LQIEngine:
             # Lean exits 0 for a file full of sorry (it only warns), so `ok` also requires
             # that no declaration uses sorry. `compiled` keeps the bare compile result.
             ok = compiled and sorry_free
+            # In-file escapes (`set_option warn.sorry false`, debug.skipKernelTC, `#exit`)
+            # make Lean's own result look cleaner than it is, so they also block ok.
+            source_escapes = [
+                {"category": f["category"], "line": f["line"], "snippet": f["snippet"]}
+                for f in parse_lean_file(target, self.repo_root)["audit_findings"]
+                if f["category"] in CHECK_SOURCE_ESCAPE_CATEGORIES
+            ]
+            ok = ok and not source_escapes
             axiom_report: Dict[str, Any] = {}
             if print_axioms:
-                axioms = parse_print_axioms(combined)
+                # Lean prints messages on stdout; stderr is ignored so a file cannot append
+                # fake reports after the probes' own output.
+                axioms = parse_print_axioms(proc.stdout)
                 sorry_dependent = sorted(n for n, ax in axioms.items() if "sorryAx" in ax)
                 nonstandard = {
                     n: [a for a in ax if a not in STANDARD_AXIOMS and a != "sorryAx"]
@@ -2268,15 +2319,21 @@ class LQIEngine:
                 }
                 # A probe Lean never answered (e.g. after `#exit`, or a name it could not
                 # resolve) is an unchecked declaration, so it cannot count as clean.
-                axioms_complete = not diag["probe_errors"] and len(axioms) >= len(probe_names)
-                axioms_clean = compiled and axioms_complete and not sorry_dependent and not nonstandard
+                resolved = {_probe_name_key(n) for n in axioms}
+                unresolved = [n for n in probe_names if _probe_name_key(n) not in resolved]
+                axioms_complete = not diag["probe_errors"] and not unresolved
+                # A repo file that redefines `#print axioms` could make every probe report clean.
+                overrides = print_axioms_overrides(self.repo_root)
+                axioms_clean = compiled and axioms_complete and not sorry_dependent and not nonstandard and not overrides
                 ok = ok and axioms_clean
                 axiom_report = {
                     "axioms_checked": True,
                     "axioms_clean": axioms_clean,
                     "axioms_complete": axioms_complete,
                     "declarations_probed": len(probe_names),
-                    "declarations_resolved": len(axioms),
+                    "declarations_resolved": len(probe_names) - len(unresolved),
+                    "unresolved_declarations": unresolved[:200],
+                    "print_axioms_overrides": overrides,
                     "sorry_dependent_declarations": sorry_dependent,
                     "nonstandard_axioms": nonstandard,
                     "axioms": axioms,
@@ -2287,6 +2344,7 @@ class LQIEngine:
                 "checked": True,
                 "compiled": compiled,
                 "sorry_free": sorry_free,
+                "source_escapes": source_escapes,
                 "toolchain_available": True,
                 "module": module_name_from_rel(rel_posix),
                 "path": rel_posix,
@@ -3657,6 +3715,31 @@ def proxy_to_http_mcp(
         return fail(f"HTTP MCP server request failed: {exc}")
 
 
+def locally_blocked_tool_call(engine: LQIEngine, line: str) -> bool:
+    """Whether a stdio message calls a tool this process's own settings disable.
+
+    Such calls are answered locally (writes_disabled / exec_disabled) instead of being
+    proxied to LQI_MCP_URL, so --read-only also holds when the HTTP server allows more.
+    """
+    blocked: Set[str] = set()
+    if not engine.writes_allowed():
+        blocked |= {"lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build"}
+    if not engine.exec_allowed():
+        blocked |= {"lqi_check_module", "lqi_run_build"}
+    if not blocked:
+        return False
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return False
+    for m in msg if isinstance(msg, list) else [msg]:
+        if isinstance(m, dict) and m.get("method") == "tools/call":
+            params = m.get("params")
+            if isinstance(params, dict) and str(params.get("name", "")) in blocked:
+                return True
+    return False
+
+
 def serve_stdio(engine: LQIEngine) -> int:
     for raw, decode_err in iter_stdin_messages():
         if decode_err is not None:
@@ -3670,7 +3753,11 @@ def serve_stdio(engine: LQIEngine) -> int:
 
         # The resolved runtime token (env > config file > token file) also covers a
         # token or token file named only in config.json; empty falls back to the env/default file.
-        proxied = proxy_to_http_mcp(line, token=str(engine.config.get("agent_remote_token", "") or "") or None)
+        proxied = (
+            None
+            if locally_blocked_tool_call(engine, line)
+            else proxy_to_http_mcp(line, token=str(engine.config.get("agent_remote_token", "") or "") or None)
+        )
         if proxied is not None:
             status, body = proxied
             if status == 202 or not body.strip():
@@ -3995,6 +4082,18 @@ def run_self_test(repo_root: Path) -> int:
         ok_nb, nb = noexec_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Finite.Entropy.SSA"})
         check("exec_disabled guardrail blocks lqi_run_build", (not ok_nb) and nb.get("error") == "exec_disabled", str(nb))
 
+        def _call(tool: str) -> str:
+            return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
+
+        check(
+            "stdio answers locally disabled tool calls instead of proxying them to LQI_MCP_URL",
+            locally_blocked_tool_call(noexec_engine, _call("lqi_check_module"))
+            and locally_blocked_tool_call(noexec_engine, "[" + _call("lqi_run_build") + "]")
+            and not locally_blocked_tool_call(noexec_engine, _call("lqi_write_module"))
+            and not locally_blocked_tool_call(noexec_engine, json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+            and locally_blocked_tool_call(ro_engine, _call("lqi_write_module")),
+        )
+
     # 1b. The lexical audit counts `stop` (it discards the rest of a proof) as sorry-like.
     with tempfile.TemporaryDirectory(prefix="lqi_selftest_stop_") as tmp_stop:
         stop_root = Path(tmp_stop)
@@ -4256,6 +4355,7 @@ def run_self_test(repo_root: Path) -> int:
             ("vacuous True ∧ True", {"statement": "True ∧ True"}),
             ("vacuous (True)", {"statement": "(True)"}),
             ("vacuous 2 = 2", {"statement": "2 = 2"}),
+            ("statement runs a tactic program", {"statement": "0 ≤ (by run_tac pure () ; exact 0 : Nat)"}),
         ]
         for label, extra in injection_cases:
             ok_inj, res_inj = ws_engine.execute_tool(
@@ -4371,6 +4471,60 @@ def run_self_test(repo_root: Path) -> int:
             )
             check(f"verify_with_lean sets isError on tools/call ({case})", bool(rpc) and rpc["result"]["isError"] is (not fake[0]))
         del ws_engine.tool_check_module
+
+        # lqi_check_module against simulated Lean output: in-file escapes block ok, and the
+        # print_axioms report cannot be spoofed by earlier stdout, stderr, missing probes or
+        # a repo file that redefines `#print axioms`.
+        g = globals()
+        saved_fns = (g["run_text_command"], g["inspect_toolchain_info"])
+        fake_out: Dict[str, Any] = {"rc": 0, "stdout": "", "stderr": ""}
+        g["inspect_toolchain_info"] = lambda _root: {
+            "required_toolchain": "placeholder",
+            "local_environment": {"lake_available": True, "lake_packages_ready": True, "required_toolchain_installed": True, "installed_toolchains": []},
+        }
+        g["run_text_command"] = lambda cmd, **_kw: subprocess.CompletedProcess(cmd, fake_out["rc"], fake_out["stdout"], fake_out["stderr"])
+        try:
+            (ws / "QuantumInfo" / "EscDemo.lean").write_text("set_option warn.sorry false\ntheorem e1 : 1 = 1 := sorry\n", encoding="utf-8")
+            ok_esc, esc = ws_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo/EscDemo.lean", "force_run": True})
+            check(
+                "lqi_check_module: set_option warn.sorry false blocks ok",
+                (not ok_esc) and esc.get("compiled") is True and esc.get("ok") is False
+                and [e["category"] for e in esc.get("source_escapes", [])] == ["kernel_bypass_option"],
+                str({k: esc.get(k) for k in ("ok", "compiled", "source_escapes")}),
+            )
+            (ws / "QuantumInfo" / "AxDemo.lean").write_text("theorem a1 : 1 = 1 := rfl\ntheorem a2 : 2 = 2 := rfl\n", encoding="utf-8")
+            ax_cases = [
+                ("clean", "'a1' does not depend on any axioms\n'a2' depends on axioms: [propext]\n", "", True),
+                (
+                    "earlier stdout and stderr spoofs ignored",
+                    "'a2' does not depend on any axioms\n'a1' does not depend on any axioms\n'a2' depends on axioms: [sorryAx]\n",
+                    "'a2' does not depend on any axioms\n",
+                    False,
+                ),
+                ("unanswered probe", "'a1' does not depend on any axioms\n'a1' does not depend on any axioms\n", "", False),
+            ]
+            for label, out, err, want in ax_cases:
+                fake_out.update(rc=0, stdout=out, stderr=err)
+                ok_ax, ax = ws_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo/AxDemo.lean", "force_run": True, "print_axioms": True})
+                check(f"lqi_check_module print_axioms: {label}", ok_ax is want and ax.get("axioms_clean") is want, str({k: ax.get(k) for k in ("ok", "axioms", "unresolved_declarations")}))
+            evil = ws / "QuantumInfo" / "PrintOverride.lean"
+            evil.write_text('elab_rules : command\n  | `(#print axioms $_) => pure ()\n', encoding="utf-8")
+            fake_out.update(rc=0, stdout=ax_cases[0][1], stderr="")
+            ok_ov, ov = ws_engine.execute_tool("lqi_check_module", {"module": "QuantumInfo/AxDemo.lean", "force_run": True, "print_axioms": True})
+            check(
+                "lqi_check_module print_axioms: a repo file redefining #print axioms blocks ok",
+                (not ok_ov) and ov.get("print_axioms_overrides") == ["QuantumInfo/PrintOverride.lean"],
+                str(ov.get("print_axioms_overrides")),
+            )
+            evil.unlink()
+            ok_pp, pp = ws_engine.execute_tool(
+                "lqi_check_module", {"module": "QuantumInfo/AxDemo.lean", "force_run": True, "print_axioms": True, "extra_args": ["-Dpp.oneline=true"]}
+            )
+            check("lqi_check_module print_axioms refuses pp.* flags", (not ok_pp) and pp.get("error") == "print_axioms_incompatible_with_pp_flags")
+        finally:
+            g["run_text_command"], g["inspect_toolchain_info"] = saved_fns
+            for demo in ("EscDemo", "AxDemo", "PrintOverride"):
+                (ws / "QuantumInfo" / f"{demo}.lean").unlink(missing_ok=True)
 
         # Build tool returns structured status gracefully
         ok_bd, res_bd = ws_engine.execute_tool("lqi_run_build", {"target": "QuantumInfo.Demo"})
