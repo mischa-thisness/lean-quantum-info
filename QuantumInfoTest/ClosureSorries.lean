@@ -7,8 +7,9 @@ import QuantumInfo.PhysProof
 
 /-! # Declarations in the PhysProof closure that use a non-standard axiom
 
-`#closure_nonstandard_axioms` lists every declaration defined in a `QuantumInfo`
-module imported by `QuantumInfo.PhysProof` whose type or value depends, directly or
+`#closure_nonstandard_axioms` lists every declaration defined in a local module
+(`QuantumInfo`, `ClassicalInfo` or `StatMech`) imported by `QuantumInfo.PhysProof`
+(the closure includes several `ClassicalInfo` modules) whose type or value depends, directly or
 transitively, on an axiom other than `propext`, `Classical.choice` and `Quot.sound`.
 The closure defines no axioms of its own, so in practice these are the declarations
 that depend on a `sorry`.
@@ -22,6 +23,9 @@ fixed (or recorded in a tracked issue) instead.
 open Lean Elab Command
 
 namespace QuantumInfoTest
+
+/-- The roots of this package's libraries; a closure module is any module under one of them. -/
+def localLibraryRoots : List Name := [`QuantumInfo, `ClassicalInfo, `StatMech]
 
 /-- The axioms results in the PhysProof closure are allowed to use. -/
 def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -54,7 +58,7 @@ partial def usesNonstandardAxiom (env : Environment) (n : Name) :
 elab "#closure_nonstandard_axioms" : command => do
   let env ← getEnv
   let closureMods : Std.HashSet Name := env.header.moduleNames.foldl (init := {})
-    fun s m => if (`QuantumInfo).isPrefixOf m then s.insert m else s
+    fun s m => if localLibraryRoots.any (·.isPrefixOf m) then s.insert m else s
   let mut bad : Array Name := #[]
   let mut memo : Std.HashMap Name Bool := {}
   for (n, _) in env.constants.map₁.toList do
