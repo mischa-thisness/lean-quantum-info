@@ -806,6 +806,19 @@ def redact_secrets(obj: Any) -> Any:
     return obj
 
 
+def client_path(raw: Any, repo_root: Path) -> str:
+    """A local path as shown to API clients: repo-relative, else ~-relative (see display_path)."""
+    text = str(raw or "")
+    if not text:
+        return text
+    p = Path(text).expanduser()
+    try:
+        rel = p.resolve().relative_to(repo_root.resolve())
+        return rel.as_posix()
+    except (ValueError, OSError):
+        return display_path(p)
+
+
 def _is_relative_to(path: Path, base: Path) -> bool:
     try:
         path.relative_to(base)
@@ -2944,6 +2957,15 @@ class LQIEngine:
         except OSError as exc:
             LOG.warning("could not append to %s: %s", AUDIT_LOG_REL, exc)
 
+    def public_config(self) -> Dict[str, Any]:
+        """Runtime config for lqi://toolchain: secrets redacted and paths repo- or ~-relative."""
+        cfg = redact_secrets(self.config)
+        cfg["repo_root"] = "."
+        for key in ("config_path", "agent_remote_token_file"):
+            if isinstance(cfg.get(key), str) and cfg[key] and cfg[key] != "***REDACTED***":
+                cfg[key] = client_path(cfg[key], self.repo_root)
+        return cfg
+
     def _error_detail(self, exc: BaseException) -> str:
         """Short exception summary for clients, with the absolute repository path elided."""
         text = f"{type(exc).__name__}: {exc}"
@@ -2970,7 +2992,7 @@ class LQIEngine:
             return True, "application/json", json.dumps(data, indent=2)
         if uri == "lqi://toolchain":
             tc = inspect_toolchain_info(self.repo_root)
-            tc["mcp_config"] = redact_secrets(self.config)
+            tc["mcp_config"] = self.public_config()
             return True, "application/json", json.dumps(tc, indent=2)
         return False, "application/json", json.dumps({"ok": False, "error": "unknown_resource", "uri": uri}, indent=2)
 
@@ -4932,6 +4954,16 @@ def run_self_test(repo_root: Path) -> int:
         # Redaction check on lqi://toolchain
         _, _, tc_txt = ws_engine.read_resource("lqi://toolchain")
         check("secret token redacted in lqi://toolchain", "test-secret-token-1234" not in tc_txt and "***REDACTED***" in tc_txt)
+        tc_cfg = json.loads(tc_txt).get("mcp_config", {})
+        abs_markers = [str(ws), str(ws.resolve()), str(Path.home())]
+        check(
+            "lqi://toolchain reports repo- or ~-relative paths only",
+            tc_cfg.get("repo_root") == "."
+            and not any(m in str(v) for v in tc_cfg.values() for m in abs_markers)
+            and client_path(ws / "QuantumInfo" / "Demo.lean", ws) == "QuantumInfo/Demo.lean"
+            and client_path(Path.home() / "x" / "config.json", ws) == "~/x/config.json",
+            str(tc_cfg),
+        )
 
         # Live Streamable HTTP + REST + OpenAPI + SSE + Security Guardrails on ephemeral port
         srv = LQIHTTPServer(("127.0.0.1", 0), ws_engine, sse_keepalive_seconds=1.0)

@@ -440,7 +440,7 @@ back into `QuantumInfo.lean` once it compiles again.
 
 ## After SSA is green
 
-1. `git push forgejo main`. ✅
+1. Push `main` to the fork. ✅
 2. Capture the new fork rev. ✅
 3. **Not done — decide first.** In PhysProof: `lean-toolchain` → `v4.31.0`;
    `lakefile.toml` mathlib `rev` → `v4.31.0` and `quantumInfo` `rev` → the new

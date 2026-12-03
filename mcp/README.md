@@ -193,7 +193,7 @@ Security guarantees:
 - **Strict Repository Path Sandbox:** Write tools reject `..` traversal, absolute paths, symlink escapes, non-`.lean` files, segments ending in `.` or a space, Windows device names, `.git/`, `.lake/` (also when reached through an in-repo symlink), and protected build files (`lakefile.lean`, `lake-manifest.json`, `lean-toolchain`).
 - **Bounded connections:** each HTTP connection has a 30-second socket timeout, so an idle keep-alive or a client that stops sending releases its thread (a long `lake build` is not cut off: the timeout covers socket reads and writes, not tool run time). At most 16 SSE streams are open at once; more get `503 too_many_sse_streams`.
 - **Bounded regex search:** `regex: true` patterns are limited to 256 characters and run in a child process with a 5-second timeout.
-- **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens.
+- **Automatic Secret Redaction:** `lqi://toolchain` and `/api/v1/toolchain` automatically redact configured tokens and show local paths repo-relative (`repo_root` is `.`) or `~`-relative, so the OS user name is not returned.
 - **UTF-8 everywhere:** stdin, stdout and Lean/Lake/elan output are always handled as UTF-8, whatever the OS code page (on Windows Python otherwise uses cp1252 for pipes). A stdio line that is not valid UTF-8 gets a JSON-RPC parse error instead of stopping the server; undecodable bytes in Lean output are shown as U+FFFD. `PYTHONUTF8=1` is no longer needed.
 - **Line endings preserved:** write tools edit on `\n`-normalised text and write the file back byte-exact with its own line ending (new files get LF), on every OS; `old_text` sent with CRLF still matches. Backups are byte-exact copies.
 
