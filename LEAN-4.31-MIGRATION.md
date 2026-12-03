@@ -6,16 +6,25 @@ kept for stable references.)*
 Status: **PhysProof's import closure is GREEN on v4.32.2** — the destination
 toolchain, not just the v4.31.0 waypoint. All five modules PhysProof imports —
 `Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`,
-`Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — build clean (8699 jobs,
-0 errors, 0 sorrys). The nine public SSA results depend on `propext`,
-`Classical.choice`, `Quot.sound` and nothing else, at both toolchains.
+`Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — build with 0 errors
+(8699 jobs). "Green" means *compiles*, not *sorry-free*: the 45-module closure
+still has 12 lines with `sorry` (13 `sorry` terms) in 7 modules, and 30 closure
+declarations depend on them. The per-module counts are tracked in
+[`physproof-closure-sorrys.json`](physproof-closure-sorrys.json) (enforced by the
+MCP self-test) and the affected declarations in
+[`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).
+`SSA.lean` itself has no `sorry`: its twelve public results depend on
+`propext`, `Classical.choice`, `Quot.sound` and nothing else, pinned by
+`#guard_msgs` in [`QuantumInfoTest/Axioms.lean`](QuantumInfoTest/Axioms.lean).
 
 The v4.31.0 state is preserved as rev `f970ef4` if it is ever needed; `main` has
 moved on to v4.32.2. See **The v4.32.2 hop** below — its break profile shares
 almost nothing with 4.31's.
 
-**Five files OUTSIDE PhysProof's closure are still broken** (56 errors, none
-touched by this work; see *Remaining out-of-closure breakage* below).
+The five files outside PhysProof's closure that were broken during this
+migration (56 errors) have since been repaired; only
+`ResourceTheory/SteinsLemma.lean` still fails and is kept out of the default
+build (see *Remaining out-of-closure breakage* below).
 
 PhysProof itself is untouched — it still pins fork rev `c5b7505` (the 4.30
 state) and builds on v4.30.0-rc1. Re-pinning is a separate decision.
