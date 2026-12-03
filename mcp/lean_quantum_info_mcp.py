@@ -107,6 +107,11 @@ PROTECTED_WRITE_FILES = {
     "license",
 }
 
+# Tools whose calls are appended to the audit log (JSON Lines, git-ignored with the backups).
+AUDITED_TOOLS = ("lqi_write_module", "lqi_append_theorem_stub", "lqi_run_build")
+AUDIT_LOG_REL = ".lqi-mcp-backups/audit.jsonl"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
 TOP_LIBRARIES = ("QuantumInfo", "ClassicalInfo", "StatMech")
 
 DECL_KINDS = (
@@ -476,6 +481,10 @@ def load_runtime_config(
     elif not token:
         token = read_token_file(token_file)
 
+    audit_log = _parse_bool(data.get("agent_audit_log", True), True)
+    if "LQI_MCP_AUDIT_LOG" in os.environ:
+        audit_log = _parse_bool(os.environ["LQI_MCP_AUDIT_LOG"], audit_log)
+
     allowed_hosts = _parse_host_list(data.get("agent_allowed_hosts", []))
     if "LQI_MCP_ALLOWED_HOSTS" in os.environ:
         allowed_hosts = _parse_host_list(os.environ["LQI_MCP_ALLOWED_HOSTS"])
@@ -495,6 +504,7 @@ def load_runtime_config(
         "agent_remote_token": token,
         "agent_remote_token_file": str(token_file),
         "agent_allowed_hosts": allowed_hosts,
+        "agent_audit_log": audit_log,
         "lake_timeout_seconds": timeout_s,
     }
     if overrides:
@@ -1755,6 +1765,7 @@ class LQIEngine:
         self.config = config
         self.repo_root = Path(config["repo_root"]).resolve()
         self.events = events if events is not None else EventHub()
+        self._audit_lock = threading.Lock()
 
     def is_mcp_enabled(self) -> bool:
         return bool(self.config.get("agent_mcp_enabled", True))
@@ -2805,7 +2816,45 @@ class LQIEngine:
             LOG.exception("tool %s raised", name)
             ok, payload = False, {"ok": False, "error": "internal_error", "tool": name, "detail": self._error_detail(exc)}
         self.events.publish("tool_call", {"tool": name, "ok": ok})
+        if name in AUDITED_TOOLS:
+            self._audit(name, a, ok, payload)
+        else:
+            LOG.debug("tool %s ok=%s", name, ok)
         return ok, payload
+
+    def _audit(self, name: str, args: Dict[str, Any], ok: bool, payload: Dict[str, Any]) -> None:
+        """Log a write/stub/build call to stderr and append it to .lqi-mcp-backups/audit.jsonl.
+
+        The file is only written while writes are enabled, so a --read-only server never
+        creates it; set agent_audit_log=false or LQI_MCP_AUDIT_LOG=0 to turn the file off.
+        """
+        entry: Dict[str, Any] = {
+            "timestamp": _utc_now_iso(),
+            "tool": name,
+            "ok": bool(ok),
+            "error": payload.get("error"),
+            "path": payload.get("path") or (str(args.get("path") or "")[:300] or None),
+            "mode": args.get("mode") if isinstance(args.get("mode"), str) else None,
+            "dry_run": payload.get("dry_run"),
+            "backup_path": payload.get("backup_path"),
+            "targets": payload.get("targets"),
+            "exit_code": payload.get("exit_code"),
+        }
+        entry = {k: v for k, v in entry.items() if v is not None}
+        line = json.dumps(entry, ensure_ascii=False)
+        LOG.info("audit %s", line)
+        if not (self.writes_allowed() and self.config.get("agent_audit_log", True)):
+            return
+        log_file = self.repo_root / AUDIT_LOG_REL
+        try:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            if not _is_relative_to(log_file.resolve(), self.repo_root):
+                LOG.warning("audit log path leaves the repository (symlink?); not writing it")
+                return
+            with self._audit_lock, open(log_file, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            LOG.warning("could not append to %s: %s", AUDIT_LOG_REL, exc)
 
     def _error_detail(self, exc: BaseException) -> str:
         """Short exception summary for clients, with the absolute repository path elided."""
@@ -2990,6 +3039,8 @@ class LQIEngine:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "agent_mcp_disabled"}}
             tname = str(params.get("name", "") or "")
             targs = params.get("arguments") or {}
+            if not isinstance(targs, dict):
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: arguments must be a JSON object"}}
             ok, payload = self.execute_tool(tname, targs)
             return {
                 "jsonrpc": "2.0",
@@ -3226,7 +3277,8 @@ class LQIRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        return
+        # Request lines only (method, path, status); headers such as Authorization are never logged.
+        LOG.info("%s %s", self.address_string(), format % args)
 
     @property
     def lqi_server(self) -> LQIHTTPServer:
@@ -4439,6 +4491,25 @@ def run_self_test(repo_root: Path) -> int:
         )
         check("lqi_write_module replace_text + backup", ok_ed and bool(res_ed.get("backup_path")) and "2 + 2 = 4" in (ws / "QuantumInfo" / "Scratch.lean").read_text(encoding="utf-8"))
 
+        # Audit log: one JSON line per write/stub/build call, never the file contents.
+        audit_file = ws / AUDIT_LOG_REL
+        try:
+            audit_rows = [json.loads(ln) for ln in audit_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except (OSError, ValueError):
+            audit_rows = []
+        check(
+            "audit.jsonl records write calls (rejections included) without contents",
+            any(r.get("tool") == "lqi_write_module" and r.get("path") == "QuantumInfo/Scratch.lean" and r.get("backup_path") for r in audit_rows)
+            and any(r.get("ok") is False and r.get("error") for r in audit_rows)
+            and "2 + 2 = 4" not in audit_file.read_text(encoding="utf-8"),
+            str(audit_rows)[:400],
+        )
+        quiet_engine = LQIEngine(dict(ws_cfg, agent_audit_log=False))
+        quiet_engine.execute_tool("lqi_write_module", {"path": "QuantumInfo/Scratch.lean", "mode": "create", "content": "-- x\n", "dry_run": True})
+        check("agent_audit_log=false leaves audit.jsonl alone", len(audit_file.read_text(encoding="utf-8").splitlines()) == len(audit_rows))
+        na_rpc = ws_engine.handle_rpc({"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "lqi_list_modules", "arguments": [1, 2]}})
+        check("tools/call with non-object arguments answers -32602", bool(na_rpc) and na_rpc.get("error", {}).get("code") == -32602, str(na_rpc))
+
         # Line endings: LF files stay LF (also on Windows), CRLF files stay CRLF,
         # and an old_text sent with CRLF still matches.
         scratch_bytes = (ws / "QuantumInfo" / "Scratch.lean").read_bytes()
@@ -5088,7 +5159,19 @@ def main() -> None:
         help="Print ready-to-paste MCP client configuration JSON and exit",
     )
     parser.add_argument("--self-test", action="store_true", help="Run isolated self-test suite without mutating repo files")
+    parser.add_argument(
+        "--log-level",
+        type=str.upper,
+        choices=LOG_LEVELS,
+        default=(os.environ.get("LQI_MCP_LOG_LEVEL", "") or "WARNING").upper(),
+        help="stderr log level (default WARNING, or LQI_MCP_LOG_LEVEL). INFO logs HTTP requests and every write/stub/build call.",
+    )
     args = parser.parse_args()
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=getattr(logging, args.log_level if args.log_level in LOG_LEVELS else "WARNING"),
+        format=f"[{SERVER_NAME}] %(asctime)s %(levelname)s %(message)s",
+    )
 
     if args.print_config:
         print_client_config(args.print_config, host=args.host, port=args.port)

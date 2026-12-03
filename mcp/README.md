@@ -178,7 +178,10 @@ Optional runtime config lives outside the repo in `config.json` in the per-OS co
 | `agent_remote_token` | `LQI_MCP_TOKEN` | `""` | HTTP bearer secret. If empty, the token file is used; it is generated on the first `--http` start if missing |
 | `agent_remote_token_file` | `LQI_MCP_TOKEN_FILE` | `http-token` next to `config.json` | File holding the HTTP bearer token (first non-empty line), written owner-only when generated |
 | `agent_allowed_hosts` | `LQI_MCP_ALLOWED_HOSTS` (comma-separated) | `[]` | Extra `Host` header values to accept, e.g. a reverse proxy's name (`name` for any port, `name:port` for one). `127.0.0.1`, `localhost` and `[::1]` with the server's port are always accepted |
+| `agent_audit_log` | `LQI_MCP_AUDIT_LOG` | `true` | Append one JSON line per `lqi_write_module` / `lqi_append_theorem_stub` / `lqi_run_build` call (time, tool, path or targets, outcome, backup path; never file contents) to `.lqi-mcp-backups/audit.jsonl`, which git ignores. Only written while writes are enabled |
 | `lake_timeout_seconds` | — | `120` | Default timeout for `lake env lean` checks |
+
+Logging goes to stderr (safe in stdio mode, where stdout carries the protocol). `--log-level` (or `LQI_MCP_LOG_LEVEL`) takes `DEBUG`, `INFO`, `WARNING` (default) or `ERROR`; `INFO` adds HTTP request lines and each audited call. Exceptions inside a tool are logged with their traceback and returned to the client as `isError` with `error: "internal_error"`; arguments of the wrong type (for example `"limit": "abc"`) return `error: "invalid_argument"` and do not stop the server.
 
 Security guarantees:
 - **Loopback bind by default** (`127.0.0.1:18438`); a non-loopback bind needs `--allow-remote-bind` and a TLS-terminating proxy in front. On Windows the port is bound with `SO_EXCLUSIVEADDRUSE` so another process cannot share it.
