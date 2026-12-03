@@ -1486,7 +1486,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "print_axioms": {
                 "type": "boolean",
                 "default": False,
-                "description": "Also run `#print axioms` on every named declaration of the file (in a temporary copy outside the repo) and report each one's axioms, the declarations that depend on sorryAx (also through other modules) and any axiom beyond propext, Classical.choice and Quot.sound. ok is then false if any declaration depends on sorryAx or a nonstandard axiom.",
+                "description": "Also run `#print axioms` on every named declaration of the file (in a temporary copy outside the repo) and report each one's axioms, the declarations that depend on sorryAx (also through other modules) and any axiom beyond propext, Classical.choice and Quot.sound. ok is then false if any declaration depends on sorryAx or a nonstandard axiom, or if Lean did not answer every probe (axioms_complete=false, e.g. after #exit).",
             },
         },
         required=["module"],
@@ -2266,11 +2266,15 @@ class LQIEngine:
                     for n, ax in sorted(axioms.items())
                     if any(a not in STANDARD_AXIOMS and a != "sorryAx" for a in ax)
                 }
-                axioms_clean = compiled and not sorry_dependent and not nonstandard
+                # A probe Lean never answered (e.g. after `#exit`, or a name it could not
+                # resolve) is an unchecked declaration, so it cannot count as clean.
+                axioms_complete = not diag["probe_errors"] and len(axioms) >= len(probe_names)
+                axioms_clean = compiled and axioms_complete and not sorry_dependent and not nonstandard
                 ok = ok and axioms_clean
                 axiom_report = {
                     "axioms_checked": True,
                     "axioms_clean": axioms_clean,
+                    "axioms_complete": axioms_complete,
                     "declarations_probed": len(probe_names),
                     "declarations_resolved": len(axioms),
                     "sorry_dependent_declarations": sorry_dependent,
