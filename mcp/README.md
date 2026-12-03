@@ -1,6 +1,6 @@
 # MCP & AI Agent Integration (`lean-quantum-info` v1.0.0)
 
-`lean-quantum-info` ships with a **zero-dependency, Python 3.9+ stdlib AI-native MCP server** (`mcp/lean_quantum_info_mcp.py`) exposing full READ, epistemic audit, safe sandboxed WRITE, theorem-stub generation, and Lean 4 / Lake verification control over the library:
+`lean-quantum-info` ships with a **zero-dependency, Python 3.11+ stdlib AI-native MCP server** (`mcp/lean_quantum_info_mcp.py`) exposing full READ, epistemic audit, safe sandboxed WRITE, theorem-stub generation, and Lean 4 / Lake verification control over the library:
 
 - **Stdio MCP (Default · Zero Dependencies):** `python3 mcp/lean_quantum_info_mcp.py` (macOS / Windows / Linux, zero pip installs; optional transparent proxy when `LQI_MCP_URL` is set)
 - **Streamable HTTP MCP (`--http --port 18438`):** `POST http://127.0.0.1:18438/mcp` (MCP JSON-RPC 2.0, protocol versions `2024-11-05` through `2026-01-26`)

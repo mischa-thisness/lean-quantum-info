@@ -4,7 +4,7 @@
 
 ## Quick AI Agent Connection
 
-- **Stdio MCP (zero dependencies, Python 3.9+ stdlib):** `python3 mcp/lean_quantum_info_mcp.py`
+- **Stdio MCP (zero dependencies, Python 3.11+ stdlib):** `python3 mcp/lean_quantum_info_mcp.py`
 - **Streamable HTTP MCP (`--http --port 18438`):** `http://127.0.0.1:18438/mcp`
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18438/openapi.json`
 - **Live SSE State Stream:** `http://127.0.0.1:18438/api/v1/events`

@@ -34,9 +34,9 @@ Modules that do not compile yet live in `QuantumInfo/Experimental.lean`, outside
 - Review [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) for reusable Lean 4.31/4.32 tactic patterns (`simpa ... using!`, explicit `case ... =>` after `convert`, `Strictness` `Option Q(PartialOrder _)` pattern).
 
 ### 3. MCP & Python Tooling Contributions
-- `mcp/lean_quantum_info_mcp.py` must remain **100% Python 3.9+ stdlib** (zero third-party pip packages).
+- `mcp/lean_quantum_info_mcp.py` must remain **100% Python 3.11+ stdlib** (zero third-party pip packages).
 - Preserve all security guardrails (loopback default, `Origin:` CSRF block, constant-time Bearer token auth, strict repo-root `.lean` path sandbox, secret redaction).
-- Always run the syntax check and isolated self-test before submitting (on Windows use `python` or `py -3` instead of `python3`; CI runs both on Linux, Windows and macOS):
+- Always run the syntax check and isolated self-test before submitting (on Windows use `python` or `py -3` instead of `python3`; CI runs both on Linux, Windows and macOS with Python 3.11 and 3.14, and runs `ruff check mcp/`):
 
 ```bash
 python3 -m py_compile mcp/lean_quantum_info_mcp.py

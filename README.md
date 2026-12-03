@@ -26,7 +26,7 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
 ## Highlights
 
 - **AI-Native / Full MCP Controllability (Zero Pip Dependencies):**
-  - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.9+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
+  - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.11+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
   - **10 Intent-Shaped Read & Write Tools + 4 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, comment-aware epistemic auditing (`sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs & automatic backups, typed theorem-stub scaffolding (enforcing typed-sorry-over-weakening), and Lake type-checking/builds.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
@@ -174,7 +174,7 @@ lake build QuantumInfoTest
 
 ### Run & Self-Test the MCP Server (Zero Pip Dependencies)
 
-Requires Python 3.9+ (does not require Lean installed for read/search/audit/graph/write tools). The commands below use `python3` (macOS/Linux); on Windows run them with `python` or `py -3`. CI runs the self-test, `--print-config` and HTTP smoke test on Linux, Windows and macOS.
+Requires Python 3.11+ (does not require Lean installed for read/search/audit/graph/write tools). The commands below use `python3` (macOS/Linux); on Windows run them with `python` or `py -3`. CI runs the self-test, `--print-config` and HTTP smoke test on Linux, Windows and macOS with Python 3.11 and 3.14.
 
 ```bash
 # Run isolated end-to-end verification (zero mutations to repo files)
@@ -213,7 +213,7 @@ lean-quantum-info/
 ├── StatMech.lean                 # Top-level StatMech root module
 ├── StatMech/                     # Hamiltonian, IdealGas, ThermoQuantities
 ├── mcp/
-│   ├── lean_quantum_info_mcp.py  # Zero-dependency Python 3.9+ stdlib MCP + HTTP + REST + OpenAPI + SSE server
+│   ├── lean_quantum_info_mcp.py  # Zero-dependency Python 3.11+ stdlib MCP + HTTP + REST + OpenAPI + SSE server
 │   ├── config.example.json       # Optional runtime config.json schema
 │   └── README.md                 # MCP client setup, tool/resource/prompt schemas & guardrails
 ├── skills/
@@ -235,7 +235,7 @@ lean-quantum-info/
 
 ## Configuration & Security Model
 
-- **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.9+ standard library. Optional configuration lives strictly outside the repo in `config.json` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS) or `LQI_CONFIG_PATH` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
+- **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.11+ standard library. Optional configuration lives strictly outside the repo in `config.json` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS) or `LQI_CONFIG_PATH` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
 - **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, requires constant-time Bearer token auth on every request including loopback (`LQI_MCP_TOKEN` or the generated token file), keeps write tools off over HTTP unless `--allow-writes` is given (write + check runs arbitrary code), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
 - See [SECURITY.md](SECURITY.md) for full details.
 

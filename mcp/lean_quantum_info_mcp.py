@@ -3,7 +3,7 @@
 lean_quantum_info_mcp.py — AI-Native Zero-Dependency MCP, Streamable HTTP, REST, OpenAPI 3.1 & SSE Server
 for Lean-QuantumInfo (PhysProof Lean 4.32.2 compatibility fork).
 
-Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows, and Linux:
+Pure Python 3.11+ stdlib (zero pip packages required). Works on macOS, Windows, and Linux:
   1. Stdio MCP (default): JSON-RPC 2.0 over stdin/stdout (proxies to LQI_MCP_URL if set, else runs directly).
   2. Streamable HTTP MCP + REST API v1 + OpenAPI 3.1 + Live SSE (--http --port 18438):
      - POST /mcp                  Streamable HTTP MCP JSON-RPC 2.0 (2024-11-05 .. 2026-01-26)

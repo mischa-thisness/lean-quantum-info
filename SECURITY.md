@@ -4,7 +4,7 @@
 
 This repository contains:
 1. **Lean 4 formalization libraries** (`QuantumInfo`, `ClassicalInfo`, `StatMech`) on `leanprover/lean4:v4.32.2`. CI's `lean` job builds, and so kernel-checks, `QuantumInfo` (the default target, which includes the PhysProof closure), the `QuantumInfoTest` axiom guards and `ClassicalInfo`. `StatMech` and the modules in `QuantumInfo/Experimental.lean` do not compile yet and are not verified; theorems that depend on `sorry` are listed in `QuantumInfoTest/ClosureSorries.lean` (for the closure).
-2. **A local AI-native MCP / Streamable HTTP / REST / SSE server** (`mcp/lean_quantum_info_mcp.py`) implemented strictly with Python 3.9+ standard library modules (zero external packages).
+2. **A local AI-native MCP / Streamable HTTP / REST / SSE server** (`mcp/lean_quantum_info_mcp.py`) implemented strictly with Python 3.11+ standard library modules (zero external packages).
 
 ---
 
