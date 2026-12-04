@@ -309,6 +309,7 @@ This repository reflects three clearly separated layers of provenance:
 - [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md) — Lean `v4.30` → `v4.31` → `v4.32.2` migration notes and fix patterns.
 - [TODO.md](TODO.md) — Theorem checklist mapped against Mark Wilde's *Quantum Information Theory*.
 - [mcp/config.example.json](mcp/config.example.json) — Optional `~/.config/lean-quantum-info/config.json` template.
+- [CHANGELOG.md](CHANGELOG.md) — Release history and notable changes.
 - [SECURITY.md](SECURITY.md) — Security and epistemic soundness policy.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contribution guidelines and verification checklist.
 - [LICENSE](LICENSE) — MIT License.
