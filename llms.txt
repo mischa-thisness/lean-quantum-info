@@ -4,7 +4,7 @@
 
 ## Quick AI Agent Connection
 
-- **Stdio MCP (zero dependencies, Python 3.9+ stdlib):** `python3 mcp/lean_quantum_info_mcp.py`
+- **Stdio MCP (zero dependencies, Python 3.11+ stdlib):** `python3 mcp/lean_quantum_info_mcp.py`
 - **Streamable HTTP MCP (`--http --port 18438`):** `http://127.0.0.1:18438/mcp`
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18438/openapi.json`
 - **Live SSE State Stream:** `http://127.0.0.1:18438/api/v1/events`
@@ -12,7 +12,7 @@
 
 ## Library Snapshot (`leanprover/lean4:v4.32.2`)
 - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`)
-- **PhysProof 5-module closure** (`QuantumInfo.Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`, `Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — 45 transitive local modules, 0 custom axioms, 0 sorrys in `SSA.lean`)
+- **PhysProof closure** (defined by `QuantumInfo/PhysProof.lean`, build with `lake build QuantumInfo.PhysProof`: `QuantumInfo.Finite.MState`, `Finite.CPTPMap.Bundled`, `Finite.CPTPMap.CPTP`, `Finite.Entropy.VonNeumann`, `Finite.Entropy.SSA` — 45 transitive local modules, 0 custom axioms, 0 sorrys in `SSA.lean`, 6 sorry lines in 4 other closure modules (`CPTPMap.Dual` 2, `ForMathlib.HermitianMat.Rpow` 2, `ForMathlib.MatrixNorm.TraceNorm` 1, `ForMathlib.Unitary` 1; tracked in `physproof-closure-sorrys.json`, enforced by the MCP self-test; the closure compiles but is not sorry-free: 22 closure declarations depend on these sorrys, listed in `QuantumInfoTest/ClosureSorries.lean`; the 12 public SSA results are sorry-free and axiom-clean, pinned by `QuantumInfoTest/Axioms.lean`))
 - **Upstream Provenance:** Fork of [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/Lean-QuantumInfo) (Copyright 2024 Alex Meiburg, MIT License)
 
 ## MCP Tools (10)
@@ -20,21 +20,23 @@
 - `lqi_list_modules` (read-only): List Lean modules with lines, declaration counts, sorry/axiom counts, and imports
 - `lqi_search_declarations` (read-only): Search `theorem`/`lemma`/`def`/`structure`/`class`/`instance`/`abbrev`/`axiom`/`inductive`/`opaque` by substring or regex
 - `lqi_read_module` (read-only): Read a Lean module by dot name or relative path, line range, or exact declaration body
-- `lqi_audit_sorrys_and_axioms` (read-only): Comment-aware audit of `sorry`, `admit`, `axiom`, `sorryAx`, `native_decide`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, and kernel-bypass options
+- `lqi_audit_sorrys_and_axioms` (read-only): Comment-aware lexical scan of `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide` / `decide +native`, `ofReduceBool`, `unsafe` decls, `implemented_by`, `extern`, `opaque`, `#exit`, and kernel-bypass options (a pre-check; `lqi_check_module(print_axioms=true)` asks Lean)
 - `lqi_import_graph` (read-only): Direct & transitive local dependencies, reverse dependents, cycle check, Mermaid output
-- `lqi_check_module` (read-only): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
-- `lqi_write_module` (write): Sandboxed `.lean` create/overwrite/`replace_text`/`replace_range` with `dry_run` diff preview, backup, and optional post-write Lean check
-- `lqi_append_theorem_stub` (write): Append typed theorem/lemma `sorry` stub enforcing typed-sorry-over-weakening
-- `lqi_run_build` (write/action): Run `lake build <target>` (including `target="physproof_closure"`) with timeout and root-vs-cascade error breakdown
+- `lqi_check_module` (runs Lean, not read-only; off under `--read-only`): Invoke `lake env lean <file>` with structured diagnostics or clean toolchain availability report
+- `lqi_write_module` (write): Sandboxed `.lean` create/overwrite/`replace_text`/`replace_range` with `dry_run` diff preview, backup, and optional post-write Lean check (rolls back by default if the file no longer compiles)
+- `lqi_append_theorem_stub` (write): Append typed theorem/lemma `sorry` stub; a heuristic screen rejects obvious vacuous statements
+- `lqi_list_backups` (read-only): List saved backups in `.lqi-mcp-backups/` with stamp, SHA-256 and whether the file still matches
+- `lqi_restore_backup` (write): Undo an edit by restoring a backup byte for byte (`dry_run` supported; the replaced contents are backed up first)
+- `lqi_run_build` (write/action): Run `lake build <target>` (including `target="physproof_closure"`, which builds `QuantumInfo.PhysProof`) with timeout and root-vs-cascade error breakdown
 
-## MCP Resources (4) & Prompts (3)
-- **Resources:** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://toolchain`
+## MCP Resources (5) & Prompts (3)
+- **Resources:** `lqi://overview`, `lqi://modules`, `lqi://sorrys`, `lqi://history`, `lqi://toolchain`
 - **Prompts:** `explore-quantum-info`, `discharge-sorry`, `epistemic-audit`
 
 ## Key Documentation
 - [README.md](README.md): Overview, fork provenance, AI-native MCP quickstart, build instructions, and upstream attribution
 - [DOC.md](DOC.md): Mathematical & physical definitions guide (`HermitianMat`, Loewner order, CFC, `Ket`/`Bra`, `MState`, `CPTPMap`, entropy)
-- [LEAN-4.31-MIGRATION.md](LEAN-4.31-MIGRATION.md): Lean v4.30 -> v4.31 -> v4.32.2 migration engineering notes and reusable fix patterns
+- [LEAN-MIGRATION.md](LEAN-MIGRATION.md): Lean v4.30 -> v4.31 -> v4.32.2 migration engineering notes and reusable fix patterns
 - [TODO.md](TODO.md): Formalization correspondence checklist against Mark Wilde's *Quantum Information Theory*
 - [mcp/README.md](mcp/README.md): Full MCP/REST/OpenAPI/SSE reference and safety guardrails
 - [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md): Portable cross-agent skill instructions

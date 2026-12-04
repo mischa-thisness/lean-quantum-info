@@ -6,6 +6,7 @@ Authors: Alex Meiburg
 import QuantumInfo.ForMathlib.Superadditive
 import Mathlib.Order.LiminfLimsup
 import Mathlib.Topology.Order.MonotoneConvergence
+import Mathlib.Topology.Order.LiminfLimsup
 
 /-! Definition of "Regularized quantities" as are common in information theory,
 from one-shot versions, and good properties coming from Fekete's lemma.
@@ -155,10 +156,15 @@ theorem InfRegularized.of_Subadditive (hf : Subadditive (fun n ↦ fn n * n))
     rintro x ⟨y,(rfl : _ / _ = _)⟩
     rcases y with (_|n)
     · simp
-    · rw [inf_le_iff]
-      convert Or.inr (hl (n+1))
-      field_simp
+    · refine inf_le_of_right_le ?_
+      rw [mul_div_cancel_right₀ _ (Nat.cast_ne_zero.mpr n.succ_ne_zero)]
+      exact hl (n+1)
   )
-  apply tendsto_nhds_unique h₁
-  have := InfRegularized.anti_tendsto (fn := fn) (hl := hl) (hu := hu) (sorry)
-  sorry
+  -- Fekete's lemma gives `fn n * n / n → hf.lim`, and `fn n * n / n = fn n` for `n ≠ 0`, so `fn`
+  -- itself converges and its `liminf` is the limit. (No antitonicity is needed.)
+  have h₂ : Filter.Tendsto fn .atTop (nhds hf.lim) := by
+    refine h₁.congr' ?_
+    filter_upwards [Filter.eventually_ne_atTop 0] with n hn
+    exact mul_div_cancel_right₀ _ (Nat.cast_ne_zero.mpr hn)
+  unfold InfRegularized
+  exact h₂.liminf_eq.symm

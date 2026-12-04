@@ -358,8 +358,8 @@ noncomputable instance Inhabited_IsFree : Inhabited (IsFree (i := i)) :=
 
 theorem IsFree.of_unique [Unique (H i)] (ρ : MState (H i)) : ρ ∈ IsFree := by
   obtain ⟨σ, h₁, h₂⟩ := free_fullRank i
-  convert h₂
-  apply Subsingleton.allEq
+  rw [Subsingleton.allEq ρ σ]
+  exact h₂
 
 /--The set of free states is compact because it's a closed subset of a compact space. -/
 theorem IsCompact_IsFree : IsCompact (IsFree (i := i)) :=
@@ -373,7 +373,10 @@ theorem IsFree.mix {ι : Type*} [FreeStateTheory ι] {i : ι} {σ₁ σ₂ : MSt
   obtain ⟨m, hm₁, hm₂⟩ := free_convex (i := i) ⟨σ₁, hσ₁, rfl⟩ ⟨σ₂, hσ₂, rfl⟩ p.zero_le (1 - p).zero_le (by simp)
   simp [Mixable.mix, Mixable.mix_ab, MState.instMixable]
   simp at hm₂
-  convert ← hm₁
+  have hm₁' : IsFree m := hm₁
+  convert hm₁' using 1
+  apply MState.ext
+  exact hm₂.symm
 
 end FreeStateTheory
 
@@ -447,7 +450,9 @@ theorem RelativeEntResource.Subadditive (ρ : MState (H i)) : Subadditive fun n 
     spacePow_add m n
   have ht := congrArg H ht₁
   refine le_trans (biInf_le (i := (σ₂ ⊗ᵣ σ₃).relabel (Equiv.cast ht)) _ ?_) ?_
-  · simpa [ht₁] using free_prod hσ₂f hσ₃f
+  · have h : IsFree (σ₂ ⊗ᵣ σ₃) := free_prod hσ₂f hσ₃f
+    simp [ht₁]
+    exact h
   · apply le_of_eq
     rw [← qRelEntropy_prodRelabel]
     gcongr

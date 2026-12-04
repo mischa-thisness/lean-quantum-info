@@ -674,14 +674,16 @@ end LoewnerHeinz
 
 section ArakiLiebThirring
 
-variable {A B : HermitianMat d ℂ} {q r : ℝ}
-
 /-- An inequality of Lieb-Thirring type. For 0 < r ≤ 1:
   `Tr[B^r A^r B^r] ≤ Tr[(B A B)^r]`.
+
+The bound `r ≤ 1` is needed: for `r > 1` the Araki-Lieb-Thirring inequality goes the other way
+(at `r = 2`, with `A = diag(1,0)` and `B` the projector onto `(1,1)/√2`, the left side is `1/2`
+and the right side `1/4`).
 -/
 lemma lieb_thirring_le_one
     {A B : HermitianMat d ℂ} (hA : 0 ≤ A) (hB : 0 ≤ B)
-    {r : ℝ} (hq0 : 0 < r) (hq1 : q ≤ r) :
+    {r : ℝ} (hr0 : 0 < r) (hr1 : r ≤ 1) :
     ((A ^ r).conj (B ^ r).mat).trace ≤ ((A.conj B.mat) ^ r).trace := by
   sorry
 

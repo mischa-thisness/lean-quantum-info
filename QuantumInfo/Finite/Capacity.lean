@@ -23,7 +23,7 @@ The most basic facts:
  * `emulates_self`: Every channel emulates itself.
  * `emulates_trans`: If A emulates B and B emulates C, then A emulates C. (That is, emulation is an ordering.)
  * `εApproximates A B ε` is equivalent to the existence of some δ (depending ε and dims(A)) so that |A-B| has diamond norm at most δ, and δ→0 as ε→0.
- * `achievesRate_0`: Every channel achievesRate 0. So, the set of achievable rates is Nonempty.
+ * `achievesRate_0`: Every channel with a nonempty input space achievesRate 0. So, the set of achievable rates is Nonempty.
  * If a channel achievesRate R₁, it also every achievesRate R₂ every R₂ ≤ R₁, i.e. it is an interval extending left towards -∞. Achievable rates are `¬BddBelow`.
  * `bddAbove_achievesRate`: A channel C : dimX → dimY cannot achievesRate R with `R > log2(min(dimX, dimY))`. Thus, the interval is `BddAbove`.
 
@@ -118,19 +118,18 @@ end εApproximates
 
 section AchievesRate
 
-/-- Every quantum channel achieves a rate of zero. -/
-theorem achievesRate_0 (Λ : CPTPMap d₁ d₂) : Λ.AchievesRate 0 := by
+/-- Every quantum channel with a nonempty input space achieves a rate of zero.
+
+The `Nonempty d₁` hypothesis cannot be dropped: when `d₁` is empty and `d₂` is not, the zero map
+is a channel `d₁ → d₂`, but `Λ⊗ⁿ` then emulates no channel `B` at all (an encoder into the empty
+space `Fin n → d₁` is not trace preserving if `dimB > 0`, and a decoder from the nonempty space
+`Fin n → d₂` into `Fin 0` is not trace preserving if `dimB = 0`). -/
+theorem achievesRate_0 (Λ : CPTPMap d₁ d₂) [Nonempty d₁] : Λ.AchievesRate 0 := by
   intro ε hε
-  use 1, zero_lt_one, 1, default
-  constructor
-  · have : Nonempty d₁ := by sorry--having a CPTPMap should be enough to conclude in- and out-spaces are nonempty
-    have : Nonempty d₂ := by sorry
-    use Classical.ofNonempty, Classical.ofNonempty
-    sorry--exact Unique.eq_default _
-  constructor
-  · norm_num
-  · rw [Unique.eq_default id]
-    sorry--apply εApproximates_monotone (εApproximates_self default) hε.le
+  have : Nonempty d₂ := Λ.toPTPMap.nonemptyOut
+  refine ⟨1, zero_lt_one, 1, CPTPMap.id, ?_, by norm_num,
+    εApproximates_monotone (εApproximates_self _) hε.le⟩
+  exact ⟨default, default, eq_if_output_unique _ _⟩
 
 /-- The identity channel on D dimensional space achieves a rate of log2(D). -/
 theorem id_achievesRate_log_dim : (id (dIn := d₁)).AchievesRate (Real.logb 2 (Fintype.card d₁)) := by
@@ -195,12 +194,15 @@ end AchievesRate
 
 section capacity
 
-/-- Quantum channel capacity is nonnegative. -/
-theorem zero_le_quantumCapacity (Λ : CPTPMap d₁ d₂) : 0 ≤ Λ.quantumCapacity :=
+/-- Quantum channel capacity is nonnegative.
+
+TODO: this also holds for an empty input space (the set of achievable rates is then empty, so its
+`sSup` is `0`, or, when `d₂` is empty too, contains `0`), but `achievesRate_0` needs `Nonempty d₁`. -/
+theorem zero_le_quantumCapacity (Λ : CPTPMap d₁ d₂) [Nonempty d₁] : 0 ≤ Λ.quantumCapacity :=
   le_csSup (bddAbove_achievesRate Λ) (achievesRate_0 Λ)
 
 /-- Quantum channel capacity is at most log2(D), where D is the input dimension. -/
-theorem quantumCapacity_ge_log_dim_in (Λ : CPTPMap d₁ d₂) : Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁) :=
+theorem quantumCapacity_le_log_dim_in (Λ : CPTPMap d₁ d₂) : Λ.quantumCapacity ≤ Real.logb 2 (Fintype.card d₁) :=
   Real.sSup_le (by
     intro R h
     contrapose h
@@ -209,6 +211,9 @@ theorem quantumCapacity_ge_log_dim_in (Λ : CPTPMap d₁ d₂) : Λ.quantumCapac
     by_cases h : Nonempty d₁
     · apply Real.logb_nonneg one_lt_two (Nat.one_le_cast.mpr Fintype.card_pos)
     · simp [not_nonempty_iff.mp h])
+
+@[deprecated (since := "2026-12-02")]
+alias quantumCapacity_ge_log_dim_in := quantumCapacity_le_log_dim_in
 
 /-- The LSD (Lloyd-Shor-Devetak) theorem: the quantum capacity is at least as large the single-copy coherent
 information. The "coherent information" is used in literature to refer to both a function of state and

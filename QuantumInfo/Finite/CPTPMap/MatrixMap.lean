@@ -5,6 +5,7 @@ Authors: Alex Meiburg
 -/
 import Mathlib.LinearAlgebra.TensorProduct.Matrix
 import Mathlib.LinearAlgebra.PiTensorProduct
+import Mathlib.LinearAlgebra.PiTensorProduct.Basis
 import Mathlib.Data.Set.Card
 import Mathlib.Algebra.Module.LinearMap.Basic
 import QuantumInfo.ForMathlib
@@ -121,8 +122,9 @@ def of_kraus (M N : κ → Matrix B A R) : MatrixMap A B R :=
     map_smul' r x := by rw [RingHom.id_apply, Matrix.mul_smul, Matrix.smul_mul]
   }
 
-def exists_kraus (Φ : MatrixMap A B R) : ∃ r : ℕ, ∃ (M N : Fin r → Matrix B A R), Φ = of_kraus M N :=
-  sorry
+-- A Kraus form for completely positive maps is `MatrixMap.IsCompletelyPositive.exists_kraus`.
+-- No general `exists_kraus` is stated here: with only `[Star R]` (no laws) it is false, since
+-- `star := fun _ ↦ 0` makes every `of_kraus M N` zero.
 
 end kraus
 
@@ -349,24 +351,11 @@ theorem id_kron_submatrix [CommSemiring R] (f : B → A) :
 end kron
 
 section pi
-section basis
 
---Missing from Mathlib
-
-variable {ι : Type*}
-variable {R : Type*} [CommSemiring R]
-variable {s : ι → Type*} [∀ i, AddCommMonoid (s i)] [∀ i, Module R (s i)]
-variable {L : ι → Type* }
-
-/-- Like `Basis.tensorProduct`, but for `PiTensorProduct` -/
-noncomputable opaque _root_.Module.Basis.piTensorProduct [∀i, Fintype (L i)]
-    (b : (i:ι) → Module.Basis (L i) R (s i)) :
-      Module.Basis ((i:ι) → L i) R (PiTensorProduct R s) :=
-  --Marking as opaque so that ATPs don't run into unpacking the sorried data.
-  --TODO: This is actually defined appropriately in a later Mathlib version.
-  Finsupp.basisSingleOne.map sorry
-
-end basis
+/-- The sorried, `opaque` stand-in that used to live here has been replaced by Mathlib's
+`Basis.piTensorProduct`, which is a genuine basis of the `PiTensorProduct`. -/
+@[deprecated Basis.piTensorProduct (since := "2026-12-02")]
+alias _root_.Module.Basis.piTensorProduct := Basis.piTensorProduct
 
 variable {R : Type*} [CommSemiring R]
 variable {ι : Type u} [DecidableEq ι] [fι : Fintype ι]
@@ -374,12 +363,17 @@ variable {dI : ι → Type v} [∀i, Fintype (dI i)] [∀i, DecidableEq (dI i)]
 variable {dO : ι → Type w} [∀i, Fintype (dO i)] [∀i, DecidableEq (dO i)]
 
 /-- Finite Pi-type tensor product of MatrixMaps. Defined as `PiTensorProduct.tprod` of the underlying
-Linear maps. Notation `⨂ₜₘ[R] i, f i`, eventually. -/
+Linear maps, read off in the product bases `Basis.piTensorProduct` of the standard matrix bases.
+Notation `⨂ₜₘ[R] i, f i`, eventually.
+
+It is irreducible so that elaboration does not unfold Mathlib's basis construction; use
+`piProd_single` and `piProd_apply` to compute with it. -/
+@[irreducible]
 noncomputable def piProd (Λi : ∀ i, MatrixMap (dI i) (dO i) R) : MatrixMap (∀i, dI i) (∀i, dO i) R :=
   let map₁ := PiTensorProduct.map Λi;
   let map₂ := LinearMap.toMatrix
-    (Module.Basis.piTensorProduct (fun i ↦ Matrix.stdBasis R (dI i) (dI i)))
-    (Module.Basis.piTensorProduct (fun i ↦ Matrix.stdBasis R (dO i) (dO i))) map₁
+    (Basis.piTensorProduct (fun i ↦ Matrix.stdBasis R (dI i) (dI i)))
+    (Basis.piTensorProduct (fun i ↦ Matrix.stdBasis R (dO i) (dO i))) map₁
   let r₁ : ((i : ι) → dO i × dO i) ≃ ((i : ι) → dO i) × ((i : ι) → dO i) := Equiv.arrowProdEquivProdArrow _ dO dO
   let r₂ : ((i : ι) → dI i × dI i) ≃ ((i : ι) → dI i) × ((i : ι) → dI i) := Equiv.arrowProdEquivProdArrow _ dI dI
   let map₃ := Matrix.reindex r₁ r₂ map₂;
@@ -402,5 +396,53 @@ theorem piProd_comp
     piProd (fun i ↦ (Λ₂ i) ∘ₗ (Λ₁ i)) = (piProd Λ₂) ∘ₗ (piProd Λ₁) := by
   simp [piProd, PiTensorProduct.map_comp, ← Matrix.toLin_mul]
   rw [← LinearMap.toMatrix_comp]
+
+omit [DecidableEq ι] in
+private theorem stdBasis_repr_apply {m n : Type*} [Fintype m] [Fintype n]
+    (M : Matrix m n R) (i : m) (j : n) :
+    (Matrix.stdBasis R m n).repr M (i, j) = M i j := by
+  simp [Matrix.stdBasis]
+
+/-- `MatrixMap.piProd` sends a product basis element `|a⟩⟨b|` to the `Matrix.piProd` of the
+images of the factors `|aᵢ⟩⟨bᵢ|`. -/
+theorem piProd_single (Λi : ∀ i, MatrixMap (dI i) (dO i) R) (a b : ∀ i, dI i) :
+    piProd Λi (Matrix.single a b 1) =
+      Matrix.piProd (fun i ↦ Λi i (Matrix.single (a i) (b i) 1)) := by
+  rw [← Matrix.stdBasis_eq_single, piProd, Matrix.toLin_self]
+  ext j k
+  simp only [Matrix.sum_apply, Fintype.sum_prod_type, Matrix.smul_apply, Matrix.stdBasis_eq_single]
+  simp [LinearMap.toMatrix_apply, Matrix.piProd, stdBasis_repr_apply, Matrix.single_apply]
+  simp [ite_and, Matrix.stdBasis_eq_single]
+
+/-- Entrywise formula for `MatrixMap.piProd`: it is the linear extension of
+`|a⟩⟨b| ↦ ⨂ᵢ Λᵢ |aᵢ⟩⟨bᵢ|`. -/
+theorem piProd_apply (Λi : ∀ i, MatrixMap (dI i) (dO i) R) (M : Matrix (∀ i, dI i) (∀ i, dI i) R) :
+    piProd Λi M = ∑ a, ∑ b, M a b • Matrix.piProd (fun i ↦ Λi i (Matrix.single (a i) (b i) 1)) := by
+  conv_lhs => rw [Matrix.matrix_eq_sum_single M]
+  simp only [map_sum, ← piProd_single, ← map_smul, Matrix.smul_single, smul_eq_mul, mul_one]
+
+omit [DecidableEq ι] [∀ i, Fintype (dI i)] in
+theorem _root_.Matrix.piProd_single_one (a b : ∀ i, dI i) :
+    Matrix.piProd (fun i ↦ (Matrix.single (a i) (b i) 1 : Matrix (dI i) (dI i) R)) =
+      Matrix.single a b 1 := by
+  ext j k
+  simp only [Matrix.piProd, Matrix.single_apply, Matrix.of_apply, Finset.prod_boole]
+  simp [funext_iff, forall_and]
+
+/-- The tensor product of identity maps is the identity. -/
+@[simp]
+theorem piProd_id : piProd (fun i ↦ (LinearMap.id : MatrixMap (dI i) (dI i) R)) = LinearMap.id := by
+  ext1 M
+  rw [piProd_apply]
+  simp only [LinearMap.id_apply, Matrix.piProd_single_one, Matrix.smul_single, smul_eq_mul, mul_one]
+  exact (Matrix.matrix_eq_sum_single M).symm
+
+/-- The Choi matrix of `MatrixMap.piProd` is the `Matrix.piProd` of the Choi matrices, up to
+regrouping the index `(∀ i, dO i) × (∀ i, dI i) ≃ ∀ i, dO i × dI i`. -/
+theorem choi_matrix_piProd (Λi : ∀ i, MatrixMap (dI i) (dO i) R) :
+    (piProd Λi).choi_matrix = (Matrix.piProd (fun i ↦ (Λi i).choi_matrix)).submatrix
+      (Equiv.arrowProdEquivProdArrow _ dO dI).symm (Equiv.arrowProdEquivProdArrow _ dO dI).symm := by
+  ext ⟨j, a⟩ ⟨k, b⟩
+  simp [choi_matrix, piProd_single, Matrix.piProd]
 
 end pi

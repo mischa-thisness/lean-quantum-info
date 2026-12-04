@@ -1,0 +1,14 @@
+# Keeps the SHA-pinned GitHub Actions in .github/workflows current: Dependabot
+# opens a PR that bumps the pinned commit and its trailing tag comment.
+# The MCP server has no runtime dependencies and the Lean dependencies are
+# pinned by lake-manifest.json (bumped only with the toolchain), so GitHub
+# Actions is the only ecosystem tracked here.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

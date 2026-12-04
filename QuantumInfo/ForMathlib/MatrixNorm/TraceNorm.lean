@@ -164,26 +164,26 @@ theorem traceNorm_smul (A : Matrix m n R) (c : R) : (c • A).traceNorm = ‖c�
     · exact le_trans ( by norm_num ) (
         smul_le_smul_of_nonneg_left ( show 0 ≤ CFC.sqrt M from by exact (CFC.sqrt_nonneg M) ) ( norm_nonneg c ) );
 
-/-- For square matrices, the trace norm is max Tr[U * A] over unitaries U.-/
-theorem traceNorm_eq_max_tr_U (A : Matrix n n R) : IsGreatest {x | ∃ (U : unitaryGroup n R), (U.1 * A).trace = x} A.traceNorm := by
+/-- For square matrices, the trace norm is the maximum of `Re Tr[U * A]` over unitaries `U`.
+
+The real part is essential: under `ComplexOrder`, `z ≤ w` also requires `im z = im w`, so the
+complex-valued traces `Tr[U * A]` do not have the trace norm as an upper bound (take `A = 1`,
+`U = [i]`). The maximum is attained at `U = V Wᴴ` for a singular value decomposition
+`A = W Σ Vᴴ`. -/
+theorem traceNorm_eq_max_tr_U (A : Matrix n n R) :
+    IsGreatest {x : ℝ | ∃ (U : unitaryGroup n R), RCLike.re (U.1 * A).trace = x} A.traceNorm := by
   sorry
 
 /-- the trace norm satisfies the triangle inequality (for square matrices). TODO: Prove in general. -/
 theorem traceNorm_triangleIneq (A B : Matrix n n R) : (A + B).traceNorm ≤ A.traceNorm + B.traceNorm := by
   obtain ⟨Uab, h₁⟩ := (traceNorm_eq_max_tr_U (A + B)).left
-  rw [Matrix.mul_add, Matrix.trace_add] at h₁
-  obtain h₂ := (traceNorm_eq_max_tr_U A).right
-  obtain h₃ := (traceNorm_eq_max_tr_U B).right
-  simp only [upperBounds, Subtype.exists, exists_prop, Set.mem_setOf_eq, forall_exists_index,
-    and_imp, forall_apply_eq_imp_iff₂] at h₂ h₃
-  replace h₂ := h₂ Uab.1 Uab.2
-  replace h₃ := h₃ Uab.1 Uab.2
-  rw [← RCLike.ofReal_le_ofReal (K := R)]
-  simp only [RCLike.ofReal_add]
-  calc _
-    _ = _ + _ := h₁.symm
-    _ ≤ ↑(traceNorm A) + trace (↑Uab * B) := by simp only [add_le_add_iff_right]; exact h₂
-    _ ≤ _ := by simp only [add_le_add_iff_left]; exact h₃
+  rw [Matrix.mul_add, Matrix.trace_add, map_add] at h₁
+  have h₂ : RCLike.re (Uab.1 * A).trace ≤ A.traceNorm :=
+    (traceNorm_eq_max_tr_U A).right ⟨Uab, rfl⟩
+  have h₃ : RCLike.re (Uab.1 * B).trace ≤ B.traceNorm :=
+    (traceNorm_eq_max_tr_U B).right ⟨Uab, rfl⟩
+  rw [← h₁]
+  exact add_le_add h₂ h₃
 
 theorem traceNorm_triangleIneq' (A B : Matrix n n R) : (A - B).traceNorm ≤ A.traceNorm + B.traceNorm := by
   rw [sub_eq_add_neg A B, ←traceNorm_eq_neg_self B]

@@ -1,0 +1,14 @@
+# Normalise line endings: text is stored and checked out with LF on every OS,
+# so edits made on Windows (including by the MCP server) never produce CRLF churn.
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.olean binary
+*.ilean binary
+.DS_Store binary

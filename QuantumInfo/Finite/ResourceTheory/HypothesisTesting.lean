@@ -9,6 +9,7 @@ import Mathlib.CategoryTheory.Functor.FullyFaithful
 import Mathlib.CategoryTheory.Monoidal.Braided.Basic
 import Mathlib.Data.EReal.Basic
 
+import QuantumInfo.Axioms
 import QuantumInfo.Finite.CPTPMap
 import QuantumInfo.Finite.Entropy
 import QuantumInfo.Finite.POVM
@@ -149,7 +150,8 @@ theorem exists_min' (ρ : MState d) (ε : Prob) (S : Set (MState d)):
       simp_rw [← iSup_subtype'', subtype_val_iSup' (ι := S)]
       refine Continuous.subtype_mk ?_ _
       refine Continuous.comp (g := fun T ↦ ⨆ (i : S), i.val.exp_val T) ?_ continuous_subtype_val
-      convert h with T
+      convert h using 1 <;> try rfl
+      ext T
       rw [← sSup_image' (s := S) (f := fun i ↦ i.exp_val T)]
       rw [← sSup_image' (s := (MState.M '' S)) (f := fun i ↦ i.innerₗ T)]
       simp [Set.image, MState.exp_val, HermitianMat.innerₗ]
@@ -239,7 +241,8 @@ theorem pos_of_lt_one {ρ : MState d} (S : Set (MState d))
   --`ρ.exp_val (1 - T) = ρ.exp_val 1 - ρ.exp_val T = ρ.trace - 0 = 1`, a contradiction.
   by_contra h
   obtain ⟨⟨T, hT₁, hT₂, hT₃⟩, hT₄, hT₅⟩ := exists_min ρ ε S
-  rw [← bot_eq_zero'', not_bot_lt_iff] at h
+  change ¬ (⊥ : Prob) < β_ ε(ρ‖S) at h
+  rw [not_bot_lt_iff] at h
   rw [h, iSup_eq_bot, bot_eq_zero''] at hT₄
   specialize hT₄ σ
   simp only [iSup_pos hσ₁, Subtype.ext_iff, Set.Icc.coe_zero, MState.exp_val] at hT₄
@@ -306,9 +309,11 @@ theorem ker_diagonal_prob_eq_bot {q : Prob} (hq₁ : 0 < q) (hq₂ : q < 1) :
     intro i; fin_cases i
     · simpa
     · simpa [← Complex.ofReal_one, Complex.real_lt_real]
-  simp [LinearMap.ker_eq_bot', HermitianMat.ker] at hA ⊢
+  simp only [LinearMap.ker_eq_bot', HermitianMat.ker] at hA ⊢
   intro m hm
-  simpa only [WithLp.ofLp_eq_zero] using hA m congr($hm)
+  have hm' := congrArg WithLp.ofLp hm
+  change (HermitianMat.diagonal ℂ (ProbDistribution.coin q ·)).mat.mulVec m.ofLp = 0 at hm'
+  simpa only [WithLp.ofLp_eq_zero] using hA m.ofLp hm'
 
 variable {d₂ : Type*} [Fintype d₂] [DecidableEq d₂] in
 /-- Lemma S1 -/
@@ -329,10 +334,13 @@ theorem optimalHypothesisRate_antitone (ρ σ : MState d) (ℰ : CPTPMap d d₂)
     · rintro ⟨m, hm₁, hm₂⟩
       rfl
   convert le_iInf_comp _ ℰdualSubtype
-  rename_i T'
-  specialize h T'
-  rw [h]
-  exact ℰ.exp_val_hermDual σ T'
+  all_goals first
+    | rfl
+    | exact Subsingleton.elim _ _
+    | (rename_i T'
+       specialize h T'
+       rw [h]
+       exact ℰ.exp_val_hermDual σ T')
 
 open scoped HermitianMat in
 open scoped Prob in

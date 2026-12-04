@@ -1,3 +1,26 @@
+# CI for this repository.
+#
+#   changes   decides which of the jobs below this push or pull request needs.
+#   hygiene   always: repository integrity, zero-PII scan and the axiom-guard
+#             source checks (no Lean, a few seconds).
+#   mcp       the MCP server's syntax check, self-test, --print-config and HTTP
+#             smoke test on Linux, Windows and macOS. Skipped unless mcp/, a .lean
+#             file, the pinned toolchain files, the closure sorry list or this
+#             workflow changed.
+#   lean      installs the pinned toolchain, fetches the prebuilt Mathlib oleans
+#             and builds QuantumInfo.PhysProof, the default targets (QuantumInfo
+#             and the QuantumInfoTest axiom guards) and ClassicalInfo. StatMech and
+#             QuantumInfo.Experimental are built for information only. Skipped
+#             unless a .lean file, the pinned toolchain files or this workflow
+#             changed.
+#   ci-result always: fails if any job above failed or was cancelled.
+#
+# A job that `changes` skips reports "skipped", which a required status check
+# accepts, so the lean job can be required without blocking docs-only PRs. A
+# job skipped because `changes` itself failed also reports "skipped": require
+# `CI Result`, which treats that case as a failure.
+# Actions are pinned by commit SHA (tag in the trailing comment). The token is
+# read-only and no secrets are used.
 name: CI
 
 on:
@@ -5,114 +28,92 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # An explicit bash shell runs with `-eo pipefail` on every OS (Git Bash on
+    # Windows), so the same scripts run everywhere.
+    shell: bash
+
 jobs:
-  mcp-and-repo-checks:
-    name: MCP Self-Test, HTTP Smoke, Integrity & Hygiene
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.13"]
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lean: ${{ steps.diff.outputs.lean }}
+      mcp: ${{ steps.diff.outputs.mcp }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          python-version: ${{ matrix.python-version }}
+          persist-credentials: false
+          fetch-depth: 0
 
-      - name: Python syntax check
-        run: python3 -m py_compile mcp/lean_quantum_info_mcp.py
-
-      - name: Run isolated MCP self-test (zero mutation)
-        run: python3 mcp/lean_quantum_info_mcp.py --self-test
-
-      - name: Verify --print-config outputs valid JSON for all clients
+      - name: Classify changed files
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          for client in http stdio claude cursor antigravity codex vscode; do
-            python3 mcp/lean_quantum_info_mcp.py --print-config "$client" | python3 -m json.tool > /dev/null
-          done
+          base=""
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT_NAME" = push ] && [ -n "${PUSH_BEFORE//0/}" ]; then
+            base="$PUSH_BEFORE"
+          fi
+          # No usable base (manual run, new branch, force push): run every job.
+          # --no-renames lists both sides of a rename (X.lean -> X.txt must still
+          # count as a .lean change) and -z stops git from quoting non-ASCII paths.
+          if [ -z "$base" ] || ! files=$(git diff --name-only --no-renames -z "$base" HEAD | tr '\0' '\n'); then
+            echo "No diff base; running every job."
+            { echo "lean=true"; echo "mcp=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$files"
+          workflow='^\.github/workflows/'
+          toolchain='^(lean-toolchain|lake-manifest\.json|lakefile\.(lean|toml))$'
+          lean=false
+          mcp=false
+          if grep -qE "\.lean$|$toolchain|$workflow" <<<"$files"; then lean=true; fi
+          # The self-test reads the .lean sources and the closure sorry list too.
+          if grep -qE "^mcp/|\.lean$|^physproof-closure-sorrys\.json$|$toolchain|$workflow" <<<"$files"; then mcp=true; fi
+          echo "lean=$lean mcp=$mcp"
+          { echo "lean=$lean"; echo "mcp=$mcp"; } >> "$GITHUB_OUTPUT"
 
-      - name: Live Streamable HTTP / REST / SSE / Security smoke test
+  hygiene:
+    name: Integrity, Hygiene & Axiom-Guard Sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      # Dev-only lint (pinned); the server itself stays stdlib-only.
+      - name: Lint the MCP server (ruff)
         run: |
-          python3 - <<'PY'
-          import http.client, json, subprocess, sys, time
-
-          proc = subprocess.Popen(
-              [sys.executable, "mcp/lean_quantum_info_mcp.py", "--http", "--port", "18438"],
-              stdout=subprocess.PIPE,
-              stderr=subprocess.PIPE,
-          )
-          try:
-              ready = False
-              for _ in range(40):
-                  try:
-                      c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=1.0)
-                      c.request("GET", "/.well-known/agent.json")
-                      r = c.getresponse()
-                      if r.status == 200:
-                          ready = True
-                          body = r.read().decode("utf-8")
-                          assert json.loads(body)["name"] == "Lean-QuantumInfo"
-                          assert r.getheader("Cache-Control") == "no-store"
-                          c.close()
-                          break
-                      c.close()
-                  except Exception:
-                      time.sleep(0.15)
-              assert ready, "HTTP MCP server failed to start"
-
-              def req(method, path, body=None, headers=None):
-                  c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=5.0)
-                  hdrs = dict(headers or {})
-                  data = None
-                  if body is not None:
-                      data = json.dumps(body).encode("utf-8")
-                      hdrs.setdefault("Content-Type", "application/json")
-                  c.request(method, path, body=data, headers=hdrs)
-                  r = c.getresponse()
-                  txt = r.read().decode("utf-8")
-                  hdr = {k.lower(): v for k, v in r.getheaders()}
-                  c.close()
-                  return r.status, hdr, txt
-
-              # OpenAPI 3.1
-              st, _, txt = req("GET", "/openapi.json")
-              assert st == 200 and json.loads(txt)["openapi"] == "3.1.0"
-
-              # REST status
-              st, _, txt = req("GET", "/api/v1/status")
-              ov = json.loads(txt)
-              assert st == 200 and ov["ok"] is True and ov["toolchain"] == "leanprover/lean4:v4.32.2"
-
-              # Streamable HTTP MCP initialize + tools/list
-              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}})
-              assert st == 200 and json.loads(txt)["result"]["protocolVersion"] == "2026-01-26"
-
-              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-              assert st == 200 and len(json.loads(txt)["result"]["tools"]) == 10
-
-              # Live SSE
-              st, hdr, txt = req("GET", "/api/v1/events?once=1")
-              assert st == 200 and "text/event-stream" in hdr.get("content-type", "") and "event: connected" in txt
-
-              # CSRF Origin block
-              st, _, _ = req("GET", "/api/v1/status", headers={"Origin": "https://example.invalid"})
-              assert st == 403
-
-              print("Live HTTP smoke test PASSED")
-          finally:
-              proc.terminate()
-              proc.wait(timeout=5)
-          PY
+          python -m pip install --disable-pip-version-check ruff==0.14.10
+          ruff check --target-version py311 mcp/
 
       - name: Lean repository integrity & zero-PII hygiene scan
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import json, pathlib, re, sys
 
           root = pathlib.Path(".")
@@ -130,7 +131,7 @@ jobs:
           ]
           leaks = []
           for p in sorted(root.rglob("*")):
-              if ".git" in p.parts or ".lake" in p.parts or not p.is_file() or p.name == ".DS_Store":
+              if ".git" in p.parts or ".lake" in p.parts or "__pycache__" in p.parts or not p.is_file() or p.name == ".DS_Store":
                   continue
               if p.as_posix() == ".github/workflows/ci.yml":
                   continue
@@ -143,5 +144,325 @@ jobs:
               for lk in leaks:
                   print(" ", lk)
               sys.exit(1)
+
+          # `#print axioms` guards must never accept sorryAx: an expected-output
+          # docstring that lists it lets any new sorry in the cone pass silently.
+          weak_guards = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and "sorryAx" in p.read_text(encoding="utf-8", errors="replace")
+          ]
+          if weak_guards:
+              print("Axiom guard check FAILED: sorryAx appears in", ", ".join(weak_guards))
+              sys.exit(1)
+
+          # Custom axioms live only in QuantumInfo/Axioms.lean, so that using one is a
+          # visible import (QuantumInfoTest/ClosureSorries.lean keeps it out of PhysProof).
+          axiom_rx = re.compile(r"^[ \t]*(?:@\[[^\]]*\][ \t]*)?(?:(?:private|protected|noncomputable|unsafe)[ \t]+)*axiom[ \t]+[^\s:]+[ \t]*[:({\[]", re.M)
+          stray_axioms = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and p.as_posix() != "QuantumInfo/Axioms.lean"
+              and axiom_rx.search(p.read_text(encoding="utf-8", errors="replace"))
+          ]
+          if stray_axioms:
+              print("Axiom placement check FAILED: axiom declared outside QuantumInfo/Axioms.lean in", ", ".join(stray_axioms))
+              sys.exit(1)
+
+          # A guard that drops its messages, or no guard at all, checks nothing either.
+          drop_rx = re.compile(r"#guard_msgs\s*\([^)]*\bdrop\b[^)]*\)\s*in\s*(?:set_option\s+\S+\s+\S+\s+in\s*)*#print\s+axioms")
+          dropped = [
+              p.as_posix()
+              for p in sorted(root.rglob("*.lean"))
+              if ".lake" not in p.parts and drop_rx.search(p.read_text(encoding="utf-8", errors="replace"))
+          ]
+          # The public SSA results; QuantumInfoTest/Axioms.lean pins each one.
+          ssa_results = [
+              "Sᵥₙ_wm", "Sᵥₙ_strong_subadditivity", "Sᵥₙ_subadditivity",
+              "Sᵥₙ_pure_tripartite_triangle", "Sᵥₙ_triangle_ineq_one_way",
+              "Sᵥₙ_triangle_subaddivity", "Sᵥₙ_weak_monotonicity",
+              "qConditionalEnt_strong_subadditivity", "qMutualInfo_strong_subadditivity",
+              "qcmi_nonneg", "qcmi_le_2_log_dim", "qcmi_le_2_log_dim'",
+          ]
+          required_guards = [
+              ("QuantumInfo/Axioms.lean", "sandwichedRenyiEntropy_DPI_ax"),
+              ("QuantumInfo/Finite/ResourceTheory/SteinsLemma.lean", "limit_hypotesting_eq_limit_rel_entropy"),
+          ] + [("QuantumInfoTest/Axioms.lean", name) for name in ssa_results]
+          missing = [
+              f"{f} ({name})"
+              for f, name in required_guards
+              if not re.search(r"#guard_msgs\s+in\s*#print\s+axioms\s+" + re.escape(name) + r"(?![\w'])",
+                               (root / f).read_text(encoding="utf-8", errors="replace"))
+          ]
+          # The pinned list of closure declarations that depend on a sorry must stay guarded.
+          if not re.search(r"#guard_msgs\s+in\s*#closure_nonstandard_axioms",
+                           (root / "QuantumInfoTest/ClosureSorries.lean").read_text(encoding="utf-8", errors="replace")):
+              missing.append("QuantumInfoTest/ClosureSorries.lean (#closure_nonstandard_axioms)")
+          if dropped or missing:
+              print("Axiom guard check FAILED: drop in", dropped, "missing", missing)
+              sys.exit(1)
           print("Integrity & hygiene checks PASSED")
           PY
+
+  mcp:
+    name: MCP Self-Test & HTTP Smoke (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.mcp == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The README advertises macOS, Windows and Linux: test the MCP server on all three.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The supported floor (README, CONTRIBUTING) and the newest release.
+        python-version: ["3.11", "3.14"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Python syntax check
+        run: python -m py_compile mcp/lean_quantum_info_mcp.py
+
+      - name: Run isolated MCP self-test (zero mutation)
+        run: python mcp/lean_quantum_info_mcp.py --self-test
+
+      - name: Verify --print-config outputs valid JSON for all clients
+        run: |
+          for client in http stdio claude cursor antigravity codex vscode; do
+            python mcp/lean_quantum_info_mcp.py --print-config "$client" | python -m json.tool > /dev/null
+          done
+
+      - name: Live Streamable HTTP / REST / SSE / Security smoke test
+        run: |
+          python - <<'PY'
+          import http.client, json, os, secrets, subprocess, sys, tempfile, time
+
+          # The HTTP server requires a bearer token on every request; use a throwaway one
+          # and an isolated config dir so no user config or token file is touched.
+          token = secrets.token_urlsafe(32)
+          auth = {"Authorization": f"Bearer {token}"}
+          cfg_dir = tempfile.mkdtemp(prefix="lqi_ci_cfg_")
+          env = dict(os.environ, LQI_MCP_TOKEN=token, LQI_CONFIG_PATH=os.path.join(cfg_dir, "config.json"))
+          proc = subprocess.Popen(
+              [sys.executable, "mcp/lean_quantum_info_mcp.py", "--http", "--port", "18438"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              env=env,
+          )
+          try:
+              ready = False
+              for _ in range(40):
+                  try:
+                      c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=1.0)
+                      c.request("GET", "/.well-known/agent.json", headers=auth)
+                      r = c.getresponse()
+                      if r.status == 200:
+                          ready = True
+                          body = r.read().decode("utf-8")
+                          manifest = json.loads(body)
+                          assert manifest["name"] == "Lean-QuantumInfo"
+                          assert manifest["writes_enabled"] is False, "writes must be off by default in --http mode"
+                          assert r.getheader("Cache-Control") == "no-store"
+                          c.close()
+                          break
+                      c.close()
+                  except Exception:
+                      time.sleep(0.15)
+              assert ready, "HTTP MCP server failed to start"
+
+              def req(method, path, body=None, headers=None, authed=True):
+                  c = http.client.HTTPConnection("127.0.0.1", 18438, timeout=5.0)
+                  hdrs = dict(auth) if authed else {}
+                  hdrs.update(headers or {})
+                  data = None
+                  if body is not None:
+                      data = json.dumps(body).encode("utf-8")
+                      hdrs.setdefault("Content-Type", "application/json")
+                  c.request(method, path, body=data, headers=hdrs)
+                  r = c.getresponse()
+                  txt = r.read().decode("utf-8")
+                  hdr = {k.lower(): v for k, v in r.getheaders()}
+                  c.close()
+                  return r.status, hdr, txt
+
+              # Token is mandatory, including for loopback clients
+              st, _, _ = req("GET", "/api/v1/status", authed=False)
+              assert st == 401, st
+              st, _, _ = req("GET", "/api/v1/status", headers={"Authorization": "Bearer wrong"})
+              assert st == 401, st
+
+              # OpenAPI 3.1
+              st, _, txt = req("GET", "/openapi.json")
+              assert st == 200 and json.loads(txt)["openapi"] == "3.1.0"
+
+              # REST status
+              st, _, txt = req("GET", "/api/v1/status")
+              ov = json.loads(txt)
+              assert st == 200 and ov["ok"] is True and ov["toolchain"] == "leanprover/lean4:v4.32.2"
+
+              # Streamable HTTP MCP initialize + tools/list
+              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}})
+              assert st == 200 and json.loads(txt)["result"]["protocolVersion"] == "2026-01-26"
+
+              st, _, txt = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+              assert st == 200 and len(json.loads(txt)["result"]["tools"]) == 12
+
+              # Live SSE
+              st, hdr, txt = req("GET", "/api/v1/events?once=1")
+              assert st == 200 and "text/event-stream" in hdr.get("content-type", "") and "event: connected" in txt
+
+              # CSRF Origin block
+              st, _, _ = req("GET", "/api/v1/status", headers={"Origin": "https://example.invalid"})
+              assert st == 403
+
+              # DNS-rebinding Host block
+              st, _, _ = req("GET", "/api/v1/status", headers={"Host": "rebind.example:18438"})
+              assert st == 403, st
+
+              print("Live HTTP smoke test PASSED")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=5)
+          PY
+
+  lean:
+    name: Lean Build & Axiom Guards
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-24.04
+    # A cold build (no .lake/build cache) of the default targets takes about an
+    # hour on a hosted runner. The cache below is saved even when the job fails
+    # or times out, so the next run resumes; the limit also stops a heartbeat
+    # regression in a `maxHeartbeats 0` proof from holding a runner for 6 hours.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Restore .lake/build
+        id: lake-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          # Exact hit only when the toolchain, the dependencies and every Lean
+          # source are unchanged; otherwise resume from the newest build for the
+          # same toolchain and dependencies and let Lake rebuild what changed.
+          key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-${{ hashFiles('**/*.lean') }}
+          restore-keys: |
+            lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'lakefile.lean') }}-
+
+      - name: Install elan and the pinned Lean toolchain
+        uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64 # v1.7.0
+        with:
+          # Only install the toolchain here; every build step below is explicit.
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: false
+
+      - name: Fetch Mathlib and its prebuilt oleans
+        run: lake exe cache get
+
+      - name: Build the PhysProof closure
+        run: |
+          echo "| Target | Wall time |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          start=$SECONDS
+          lake build QuantumInfo.PhysProof
+          echo "| \`QuantumInfo.PhysProof\` | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the default targets (QuantumInfo, QuantumInfoTest axiom guards)
+        run: |
+          start=$SECONDS
+          lake build
+          echo "| default (\`QuantumInfo\`, \`QuantumInfoTest\`) | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+
+      # Named explicitly so that dropping QuantumInfoTest from the default
+      # targets, or an import from QuantumInfoTest.lean, cannot skip a guard.
+      - name: Build the axiom guards and closure sorry list explicitly
+        run: lake build QuantumInfoTest QuantumInfoTest.Axioms QuantumInfoTest.ClosureSorries QuantumInfoTest.API QuantumInfoTest.AxiomPlacement
+
+      - name: Build ClassicalInfo
+        run: |
+          start=$SECONDS
+          lake build ClassicalInfo
+          echo "| \`ClassicalInfo\` | $((SECONDS - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+
+      # StatMech and QuantumInfo.Experimental do not compile on the pinned
+      # toolchain yet. Build them so regressions (or repairs) stay visible, but
+      # do not fail the job. Root errors are split from `bad import` cascade
+      # errors as in LEAN-MIGRATION.md.
+      - name: Known-broken modules (informational, allowed to fail)
+        continue-on-error: true
+        run: |
+          set +e
+          start=$SECONDS
+          lake build StatMech QuantumInfo.Experimental 2>&1 | tee "$RUNNER_TEMP/known-broken.log"
+          status=${PIPESTATUS[0]}
+          log="$RUNNER_TEMP/known-broken.log"
+          root=$(grep "^error: " "$log" | grep -v "bad import" | grep -cE "^error: [^ ]+\.lean:")
+          cascade=$(grep "^error: " "$log" | grep -c "bad import")
+          {
+            echo "| \`StatMech\`, \`QuantumInfo.Experimental\` (informational) | $((SECONDS - start)) s |"
+            echo
+            echo "Known-broken modules: exit status $status, $root root error diagnostics, $cascade \`bad import\` cascade errors."
+            if grep -q "^Some required targets logged failures:" "$log"; then
+              echo
+              echo "Failing modules:"
+              sed -n '/^Some required targets logged failures:/,/^error: build failed/p' "$log" | grep '^- '
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      # The exact key is written only by a green build, so an exact hit means
+      # "this source tree already built". A failed, cancelled or timed-out run
+      # saves its progress under a run-specific key that only the prefix
+      # restore-key matches, so the next run resumes from it.
+      - name: Save .lake/build
+        if: success() && steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
+
+      - name: Save partial .lake/build
+        if: (failure() || cancelled()) && steps.lake-cache.outcome == 'success'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .lake/build
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}
+
+  # One status to require in branch protection. A job skipped because
+  # `changes` found nothing to do passes, but a failed or cancelled job,
+  # including `changes` itself (which would otherwise make lean and mcp
+  # report "skipped"), fails this one.
+  ci-result:
+    name: CI Result
+    needs: [changes, hygiene, mcp, lean]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled
+        env:
+          RESULTS: ${{ needs.changes.result }} ${{ needs.hygiene.result }} ${{ needs.mcp.result }} ${{ needs.lean.result }}
+        run: |
+          echo "changes hygiene mcp lean: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "A required job ended with: $r"; exit 1 ;;
+            esac
+          done
