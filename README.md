@@ -1,8 +1,8 @@
-<!-- sovereign-studio:hero:start -->
+<!-- oled-neon:hero:start -->
 <p align="center">
   <img src="docs/assets/hero-banner.png" alt="Lean QuantumInfo — FORMAL QUANTUM INFORMATION" width="100%" />
 </p>
-<!-- sovereign-studio:hero:end -->
+<!-- oled-neon:hero:end -->
 
 # Quantum Information in Lean (`lean-quantum-info`)
 
@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux-222222?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Local First](https://img.shields.io/badge/Cloud-Zero%20Cloud%20Local--First-16A34A?style=flat-square)](#configuration--security-model)
+[![Corpus](https://img.shields.io/badge/Corpus-82_Modules_%C2%B7_2%2C110_Decls-FF2E93?style=flat-square)](#highlights)
 [![Lean 4](https://img.shields.io/badge/Lean-v4.32.2-3B82F6?style=flat-square)](lean-toolchain)
 [![Mathlib](https://img.shields.io/badge/Mathlib-v4.32.2-2563EB?style=flat-square)](lake-manifest.json)
 
@@ -202,13 +202,13 @@ python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 
 ---
 
-<!-- sovereign-studio:arch:start -->
+<!-- oled-neon:arch:start -->
 ## Architecture & Signal Flow
 
 <p align="center">
   <img src="docs/assets/architecture.png" alt="Lean QuantumInfo Architecture & Signal Flow" width="100%" />
 </p>
-<!-- sovereign-studio:arch:end -->
+<!-- oled-neon:arch:end -->
 
 *For exact theorem-level proof status, closure sorrys, and experimental module boundaries, see [Status of the headline results](#status-of-the-headline-results), [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json), and [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).*
 
