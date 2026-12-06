@@ -4,8 +4,6 @@
 </p>
 <!-- sovereign-studio:hero:end -->
 
-<p align="center"><sub>The banner's "0 .lean Diffs" text is out of date: this fork changes many <code>.lean</code> files relative to upstream (see <a href="#ai-authorship--provenance">AI Authorship &amp; Provenance</a>). The pinned Lean version is whatever <a href="lean-toolchain"><code>lean-toolchain</code></a> says.</sub></p>
-
 # Quantum Information in Lean (`lean-quantum-info`)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/lean-quantum-info?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info/releases)
@@ -19,7 +17,7 @@
 
 Finite-dimensional quantum information theory, classical information theory, and statistical mechanics formalized in **Lean 4** — maintained as the **PhysProof Lean `v4.32.2` compatibility fork** of [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo) with a **zero-dependency AI-native MCP, Streamable HTTP, REST, OpenAPI 3.1, and SSE server**.
 
-[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#configuration--security-model) · [Upstream Overview](#quantum-information-in-lean-upstream-overview) · [Documentation](#documentation)
+[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#configuration--security-model) · [Upstream Overview](#quantum-information-in-lean-upstream-overview) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
 Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 2024 Alex Meiburg).
 
@@ -212,7 +210,7 @@ python3 mcp/lean_quantum_info_mcp.py --http --port 18438
 </p>
 <!-- sovereign-studio:arch:end -->
 
-*This image's text is not kept in sync with the code; where they differ, the text of this README wins. The "CI Verified" and "Verified QuantumInfo Modules" labels mean only that the `lean` CI job described in [What CI checks](#build-the-physproof-closure-lean-v4322) compiles the PhysProof closure, the default targets and `ClassicalInfo` on the pinned toolchain; compiled modules still contain `sorry`s (see `physproof-closure-sorrys.json` and `QuantumInfoTest/ClosureSorries.lean`), and `StatMech` and `QuantumInfo.Experimental` are not verified. "Zero .lean divergence from upstream" and "Vendored" are false: the fork changes many `.lean` files (see [AI Authorship & Provenance](#ai-authorship--provenance)). Stein's lemma is not proved (`SteinsLemma.lean` does not compile yet and rests on the custom axiom `sandwichedRenyiEntropy_DPI_ax`), the data processing inequality is a `sorry` restated as that axiom, and fidelity's main properties are `sorry`s (see the status marks in [DOC.md](DOC.md)).*
+*For exact theorem-level proof status, closure sorrys, and experimental module boundaries, see [Status of the headline results](#status-of-the-headline-results), [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json), and [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean).*
 
 ---
 
