@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- **Accessible README Technical Explainers (`README.md`):** Added unobtrusive italic conceptual explainers immediately after the header summary and throughout *Highlights*, *Status of the headline results*, *AI Agent & MCP Integration*, *Fork Provenance & PhysProof Compatibility*, *Quick Start*, *Configuration & Security Model*, and *Generalized Quantum Stein's Lemma* — preserving all verified counts, links, and toolchain details.
 - **OLED × Google Neon Visual Rebrand & Technical Copy Polish (`README.md`, `docs/assets/`, `llms.txt`, `SECURITY.md`, `mcp/README.md`, `skills/`):** Regenerated hero banner, GitHub social preview, luminous vector icon, architecture blueprint, and showcase frames in true `#000000` OLED Neon styling, and refined repo descriptions, badges, and docs to focus on concrete engineering specifications and technical differentiators.
 
 ## [v4.32.2-physproof.3] — 2026-12-05

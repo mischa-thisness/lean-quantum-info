@@ -17,6 +17,8 @@
 
 Finite-dimensional quantum information theory, classical information theory, and statistical mechanics formalized in **Lean 4** — maintained as the **PhysProof Lean `v4.32.2` compatibility fork** of [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo) with a **zero-dependency AI-native MCP, Streamable HTTP, REST, OpenAPI 3.1, and SSE server**.
 
+*This repository turns textbook quantum information theory—qubits, quantum noise channels, and quantum entropy—into Lean 4 code where a computer checks every algebraic step automatically. Maintained as a compatibility bridge for `PhysProof`, it upgrades the upstream library to Lean `v4.32.2`, guards the exact proofs `PhysProof` relies on against regressions, and includes a self-contained local server so AI coding assistants can search, audit, and verify theorems safely.*
+
 [Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Fork Provenance & Toolchain](#fork-provenance--physproof-compatibility) · [Quick Start](#quick-start) · [Repository Layout](#repository-layout) · [Security Model](#configuration--security-model) · [Upstream Overview](#quantum-information-in-lean-upstream-overview) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
 Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 2024 Alex Meiburg).
@@ -25,20 +27,27 @@ Licensed under the [MIT License](LICENSE) (preserving upstream Copyright (c) 202
 
 ## Highlights
 
+*Quantum information theory underpins quantum computing, quantum cryptography, and understanding how quantum systems lose coherence to their surroundings—yet its matrix-inequality proofs are notoriously tricky to get right by hand. This fork makes a modern Lean 4 version of those foundations directly usable by `PhysProof` and inspectable by both humans and AI tools:*
+
 - **AI-Native / Full MCP Controllability (Zero Pip Dependencies):**
   - **Universal Stdio & Streamable HTTP MCP (`mcp/lean_quantum_info_mcp.py`):** Pure Python 3.11+ stdlib server supporting stdio MCP (default) and Streamable HTTP (`--http --port 18438` at `http://127.0.0.1:18438/mcp`) across MCP protocol versions `2024-11-05` through `2026-01-26`.
   - **12 Intent-Shaped Read & Write Tools + 5 Live Resources + 3 Built-In Prompts:** Full declaration search, exact declaration body extraction, a comment-aware lexical scan for `sorry`, `admit`, `stop`, `axiom`, `sorryAx`, `native_decide`, `unsafe`, `implemented_by`, `extern`, `opaque` and `#exit` (with Lean-backed `#print axioms` per declaration via `lqi_check_module(print_axioms=true)`), import-graph & Mermaid generation, sandboxed `.lean` module writing with `dry_run` unified diffs, automatic backups, rollback of edits that fail verification and an undo tool, typed theorem-stub scaffolding (with a heuristic screen for vacuous statements), and Lake type-checking/builds.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events`, plus repo-root [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and portable [skills/lean-quantum-info/SKILL.md](skills/lean-quantum-info/SKILL.md).
   - **Built-In Safety Guardrails:** Loopback-only default (`127.0.0.1`), browser `Origin:` CSRF blocking (`403`), `Cache-Control: no-store`, mandatory constant-time Bearer token in HTTP mode (`LQI_MCP_TOKEN` or an auto-generated owner-only token file), HTTP writes off unless `--allow-writes`, master kill switch (`agent_mcp_enabled`), read-only mode (`--read-only`, which also stops the server from running Lean or Lake), and strict repo-root `.lean` path sandboxing protecting `lakefile.lean`, `lake-manifest.json`, `lean-toolchain`, and `.git/`.
+  - *A built-in helper server (using only Python's standard library, with zero third-party installs) lets AI assistants search proofs, scan for unproved shortcuts, preview edits with automatic undo backups, and run Lean builds—locked strictly to your local machine (`127.0.0.1`) with token authentication and strict file boundaries.*
 - **PhysProof `v4.32.2` Compatibility Fork:**
   - Upgraded from `v4.30.0-rc1` → `v4.31.0` → **`leanprover/lean4:v4.32.2`** + **Mathlib `v4.32.2`** with full migration documentation in [LEAN-MIGRATION.md](LEAN-MIGRATION.md).
   - All five modules imported by PhysProof — `QuantumInfo.Finite.MState`, `QuantumInfo.Finite.CPTPMap.Bundled`, `QuantumInfo.Finite.CPTPMap.CPTP`, `QuantumInfo.Finite.Entropy.VonNeumann`, and `QuantumInfo.Finite.Entropy.SSA` — compile on `v4.32.2` with 0 errors and 0 custom axioms in the 45-module transitive closure, but the closure is **not sorry-free**: `SSA.lean` has no `sorry`, while 6 lines elsewhere in the closure do — `CPTPMap.Dual` 2, `ForMathlib.HermitianMat.Rpow` 2, `ForMathlib.MatrixNorm.TraceNorm` 1, `ForMathlib.Unitary` 1 — tracked in [`physproof-closure-sorrys.json`](physproof-closure-sorrys.json), which the MCP self-test enforces so the count can only go down. The 22 closure declarations that depend on them (among them `MatrixMap.dual`, the trace-norm triangle inequality and `LinearMap.IsSymmetric.conj_unitary_eigenvalue_equiv`) are listed in [`QuantumInfoTest/ClosureSorries.lean`](QuantumInfoTest/ClosureSorries.lean); none of them reaches the SSA results; the twelve public SSA results depend only on `propext`, `Classical.choice`, `Quot.sound`, pinned by `QuantumInfoTest/Axioms.lean`).
+  - *The 5 core files `PhysProof` uses—plus all 40 helper files they import ("transitive closure")—compile cleanly with zero custom assumptions. All 12 headline Strong Subadditivity theorems are 100% proved from standard logic alone, while 6 remaining unproved placeholders (`sorry`) in secondary helper files are tracked in a locked list that can only shrink over time.*
 - **Rich Formalized Quantum Information Library:**
   - **82 Lean 4 modules** (`29,437` lines, `2,110` declarations across `QuantumInfo`, `ClassicalInfo`, and `StatMech`): Hermitian matrices & Loewner order, continuous functional calculus (CFC), projectors, matrix log/exp/rpow, Schatten norms, Sion's minimax theorem, `Bra`/`Ket`, `MState`, `CPTPMap`, von Neumann & relative entropies, Strong Subadditivity (SSA), and a statement of the Generalized Quantum Stein's Lemma (not yet proved or built; see the status table below).
+  - *Covers the core mathematical building blocks of quantum computing and information: `Bra`/`Ket` notation for pure quantum states, `MState` for realistic noisy states (density matrices), `CPTPMap` for physical quantum gates and noise channels, matrix logarithms and norms, and fundamental entropy laws governing how much information quantum systems can hold or share.*
 
 ### Status of the headline results
 
 "Proved" means the result builds on `v4.32.2` and `#print axioms` lists only `propext`, `Classical.choice` and `Quot.sound`. Run `#print axioms <name>` yourself before citing any other result.
+
+*Here is an honest scorecard of the library's flagship results: Strong Subadditivity (a cornerstone rule bounding how quantum entropy behaves across three interacting systems) is fully proved from standard axioms alone, whereas the Data Processing Inequality (stating that physical noise can never make two quantum states easier to tell apart) and Stein's Lemma still contain a tracked `sorry` or named assumption.*
 
 | Result | Lean name | Status |
 | --- | --- | --- |
@@ -55,6 +64,8 @@ The PhysProof closure never imports `QuantumInfo.Axioms`: `QuantumInfoTest/Closu
 ## AI Agent & MCP Integration
 
 Any AI coding or theorem-proving agent (Antigravity, Claude Code, Claude Desktop, Cursor, Codex, VS Code, Windsurf, OpenAI Agents SDK) can inspect, audit, scaffold, edit, and type-check this library with zero pip installs.
+
+*MCP (Model Context Protocol) lets AI coding assistants plug directly into local tools. Option A ("stdio") is the simplest—your editor launches the Python script quietly on demand—while Option B starts a local web service on port `18438` protected by a secret token so multiple tools or scripts can query it over HTTP or live event streams (SSE).*
 
 ### 1-Step MCP Connection
 
@@ -151,6 +162,8 @@ See [mcp/README.md](mcp/README.md) for complete schemas, Bearer token auth, and 
 
 This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/Lean-QuantumInfo) and updates the toolchain to **`leanprover/lean4:v4.32.2`** (with Mathlib `v4.32.2` pinned in [lake-manifest.json](lake-manifest.json)) so downstream **PhysProof** formalizations compile reproducibly.
 
+*Why maintain a dedicated fork instead of pulling straight from upstream? Lean and Mathlib evolve quickly, so upstream libraries often stay pinned to older compiler releases (`v4.28.0`). Keeping this fork migrated to `v4.32.2`—and wrapping it in automated regression tests (`QuantumInfoTest`)—ensures `PhysProof`'s quantum-entropy proofs compile reproducibly and fail loudly if any assumption, public API, or `sorry` count ever slips.*
+
 - **Green on `v4.32.2` (PhysProof closure):** the modules PhysProof imports are listed once, in [`QuantumInfo/PhysProof.lean`](QuantumInfo/PhysProof.lean) (build target `QuantumInfo.PhysProof`):
   - `QuantumInfo.Finite.MState`
   - `QuantumInfo.Finite.CPTPMap.Bundled`
@@ -164,6 +177,8 @@ This fork descends from [Timeroot/Lean-QuantumInfo](https://github.com/Timeroot/
 ---
 
 ## Quick Start
+
+*`elan` installs the exact Lean 4 compiler version automatically, and `lake exe cache get` downloads pre-verified Mathlib `.olean` files so your computer doesn't have to spend hours compiling basic mathematics from scratch.*
 
 ### Build the PhysProof Closure (Lean `v4.32.2`)
 
@@ -252,6 +267,8 @@ lean-quantum-info/
 
 ## Configuration & Security Model
 
+*Running an AI-accessible code-checking server locally requires clear boundaries: binding only to `127.0.0.1` ("loopback") ensures nothing outside your own computer can reach it, blocking browser `Origin:` headers stops malicious web pages from triggering local requests (CSRF), and write/compile tools stay switched off in HTTP mode unless you explicitly opt in—because compiling Lean files can run build macros.*
+
 - **Zero External Runtime Dependencies:** `mcp/lean_quantum_info_mcp.py` uses only the Python 3.11+ standard library. Optional configuration lives strictly outside the repo in `config.json` in the per-OS config directory (`~/.config/lean-quantum-info/` on Linux, `%APPDATA%\lean-quantum-info\` on Windows, `~/Library/Application Support/lean-quantum-info/` on macOS) or `LQI_CONFIG_PATH` (template in [mcp/config.example.json](mcp/config.example.json)) or environment variables (`LQI_MCP_ENABLED`, `LQI_ALLOW_WRITES`, `LQI_MCP_TOKEN`, `LQI_REPO_ROOT`, `LQI_MCP_PORT`).
 - **Loopback-Only & CSRF-Hardened:** HTTP mode binds to `127.0.0.1` by default, rejects any browser `Origin:` header (`403`), emits `Cache-Control: no-store`, requires constant-time Bearer token auth on every request including loopback (`LQI_MCP_TOKEN` or the generated token file), keeps write tools off over HTTP unless `--allow-writes` is given (write + check runs arbitrary code), and enforces a strict repository path sandbox blocking `..` escapes, symlinks outside repo root, `.git/`, `.lake/`, and protected toolchain/manifest files.
 - See [SECURITY.md](SECURITY.md) for full details.
@@ -285,6 +302,8 @@ Documentation of the main definitions can be found at [DOC.md](./DOC.md). A majo
 ### Major Goal: Generalized Quantum Stein's Lemma
 
 A major upstream goal of this repository is completing a proof of the [Generalized Quantum Stein's Lemma](https://arxiv.org/abs/2408.02722v1), following the proof in that link. The first milestone is formalizing all the arguments _in that paper_ (while relying on standard or "obvious" results), and the second milestone is filling in all those other results so that the whole theorem is sorry-free.
+
+*Suppose a quantum lab hands you many identical copies of an unknown quantum state and asks you to distinguish between two competing hypotheses about how it was prepared; Stein's Lemma pins down the sharpest possible mathematical rate at which your error probability shrinks as you gather more copies.*
 
 See the upstream project report at [arXiv:2510.08672](https://arxiv.org/abs/2510.08672).
 
