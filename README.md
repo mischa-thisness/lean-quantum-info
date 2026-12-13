@@ -4,8 +4,13 @@
 </p>
 <!-- oled-neon:hero:end -->
 
-# Quantum Information in Lean (`lean-quantum-info`)
+# Quantum Information in Lean (`lean-quantum-info`) — Archived
 
+> [!IMPORTANT]
+> **Status: Archived & Retired (2026-12-12).**
+> `PhysProof` no longer consumes this standalone `v4.32.2` compatibility fork — its transitive quantum-information closure has been rolled into `PhysProof` (`v4.36.0`) and is transitioning to a clean-room `PhysProof.QuantumInfo` implementation. For active upstream development, see [**Timeroot/Lean-QuantumInfo**](https://github.com/Timeroot/Lean-QuantumInfo). For the active formal physics stack, see [**mischa-thisness/PhysProof**](https://github.com/mischa-thisness/PhysProof).
+
+[![Status: Archived](https://img.shields.io/badge/Status-Archived-6B7280?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info)
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/lean-quantum-info?style=flat-square)](https://github.com/mischa-thisness/lean-quantum-info/releases)
 [![CI: Lean build, axiom guards, MCP tests](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/lean-quantum-info/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)

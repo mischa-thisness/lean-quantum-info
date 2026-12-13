@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Deprecated
+- **Standalone Fork Archived & Retired (2026-12-12):** Retired `mischa-thisness/lean-quantum-info` as a read-only archive. `PhysProof` no longer consumes this standalone `v4.32.2` compatibility fork (its closure is already integrated on `v4.36.0` and moving to a clean-room `PhysProof.QuantumInfo` replacement); upstream remains `Timeroot/Lean-QuantumInfo`.
+
 ### Security
 - **Phase 0 Static Lean 4 Escape-Hatch & Copyleft Hygiene Gate (`CNL-20261209-2612` — `scripts/check_lean_hygiene.py`, `.github/workflows/ci.yml`):** Added a zero-dependency nesting-aware Lean 4 lexer and copyleft (`AGPL`/`GPL`/`LGPL`) supply-chain scanner (`--self-test` verified) wired into the `hygiene` CI job on existing Lean `v4.32.2`, closing the narrow stray-axiom regex blind spot without requiring a Mathlib bump.
 
