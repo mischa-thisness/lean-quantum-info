@@ -204,6 +204,9 @@ jobs:
           print("Integrity & hygiene checks PASSED")
           PY
 
+      - name: Static Lean 4 escape-hatch & copyleft hygiene gate
+        run: python scripts/check_lean_hygiene.py --self-test
+
   mcp:
     name: MCP Self-Test & HTTP Smoke (${{ matrix.os }}, Python ${{ matrix.python-version }})
     needs: changes
