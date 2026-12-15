@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+- **Archival `TRUST-SCHEMA-v1` Baseline Contract (`CNL-20261215-64E6` Wave 1 — `TRUST.md`):**
+  - Added root `TRUST.md` with an explicit **`ARCHIVAL_BASELINE`** banner pinning the frozen `lean4:v4.32.2` (`91`-file) snapshot at commit `98e165e0348c67854470d2e568d4b39310da3a5f` and documenting its clean separation from active `PhysProof/QuantumInfo/` (`v4.36.0`, `15` zero-`sorry` `CC0-1.0` files).
+
 ### Deprecated
 - **Standalone Fork Archived & Retired (2026-12-12):** Retired `mischa-thisness/lean-quantum-info` as a read-only archive. `PhysProof` no longer consumes this standalone `v4.32.2` compatibility fork (its closure is already integrated on `v4.36.0` and moving to a clean-room `PhysProof.QuantumInfo` replacement); upstream remains `Timeroot/Lean-QuantumInfo`.
 
